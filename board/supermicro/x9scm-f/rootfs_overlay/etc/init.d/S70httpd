@@ -1,0 +1,32 @@
+#!/bin/sh
+set -e
+
+PATH="/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+export PATH
+
+PID_FILE="/var/run/httpd.pid"
+
+case "${1:-start}" in
+  start)
+    printf "Starting BMC web UI (httpd :80)... "
+    if command -v httpd >/dev/null 2>&1 && [ -d /var/www ]; then
+      httpd -p 80 -h /var/www
+      pgrep -f "httpd -p 80" > "$PID_FILE" 2>/dev/null || true
+      echo "OK"
+    else
+      echo "skipped"
+    fi
+    ;;
+  stop)
+    if [ -f "$PID_FILE" ]; then
+      kill "$(cat "$PID_FILE")" 2>/dev/null || true
+      rm -f "$PID_FILE"
+    else
+      pkill -f "httpd -p 80" 2>/dev/null || true
+    fi
+    ;;
+  restart)
+    "$0" stop
+    "$0" start
+    ;;
+esac

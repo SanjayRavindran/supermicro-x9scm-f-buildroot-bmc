@@ -1,0 +1,21 @@
+#!/bin/sh
+set -e
+
+PATH="/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+export PATH
+
+case "${1:-start}" in
+  start)
+    printf "Checking host LPC KCS IPMI devices... "
+    if [ -c /dev/ipmi-kcs1 ] || [ -c /dev/ipmi-kcs2 ] || [ -c /dev/ipmi-kcs3 ]; then
+      echo "OK ($(ls /dev/ipmi-kcs* 2>/dev/null | tr '\n' ' '))"
+    else
+      echo "none present"
+    fi
+    ;;
+  stop)
+    ;;
+  restart)
+    "$0" start
+    ;;
+esac

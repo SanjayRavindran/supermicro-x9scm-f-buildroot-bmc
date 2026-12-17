@@ -1,0 +1,85 @@
+#!/bin/sh
+set -e
+
+NV_MOUNT="/nv"
+DATA_MOUNT="/var/lib/new-bmc"
+RESTORE_LIST="/root/.ssh/authorized_keys /etc/passwd /etc/shadow /etc/hostname /etc/new-bmc/ipmi.conf"
+
+find_mtd_index() {
+  target="$1"
+  for m in /sys/class/mtd/mtd*; do
+    [ -f "$m/name" ] || continue
+    case "$m" in *ro) continue ;; esac
+    if [ "$(cat "$m/name")" = "$target" ]; then
+      b=$(basename "$m")
+      echo "${b#mtd}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+case "${1:-start}" in
+  start)
+    mkdir -p "$NV_MOUNT" "$DATA_MOUNT"
+    idx=$(find_mtd_index "nvram" || true)
+    if [ -n "$idx" ] && [ -b "/dev/mtdblock${idx}" ]; then
+      if ! grep -q " $NV_MOUNT " /proc/mounts; then
+        if ! mount -t jffs2 -o ro "/dev/mtdblock${idx}" "$NV_MOUNT" 2>/dev/null; then
+          echo "NVRAM: /dev/mtdblock${idx} not mounted (unformatted or unavailable)"
+        fi
+      fi
+    fi
+
+    didx=$(find_mtd_index "data" || true)
+    if [ -n "$didx" ] && [ -b "/dev/mtdblock${didx}" ]; then
+      if ! grep -q " $DATA_MOUNT " /proc/mounts; then
+        if ! mount -t jffs2 -o rw "/dev/mtdblock${didx}" "$DATA_MOUNT" 2>/dev/null; then
+          head_hex=$(dd if="/dev/mtd${didx}" bs=16 count=1 2>/dev/null | hexdump -v -e '1/1 "%02x"' || true)
+          if [ "$head_hex" = "ffffffffffffffffffffffffffffffff" ] && command -v flash_erase >/dev/null 2>&1 && [ "$(cat "/sys/class/mtd/mtd${didx}/name" 2>/dev/null || true)" = "data" ]; then
+            echo "DATA: formatting blank /dev/mtd${didx} (data) as JFFS2"
+            flash_erase -j "/dev/mtd${didx}" 0 0 >/dev/null 2>&1 || true
+            if ! mount -t jffs2 -o rw "/dev/mtdblock${didx}" "$DATA_MOUNT" 2>/dev/null; then
+              echo "DATA: /dev/mtdblock${didx} not mounted (continuing on tmpfs)"
+            fi
+          else
+            echo "DATA: /dev/mtd${didx} contains non-JFFS2 data (${head_hex:-unknown}); preserving flash and continuing on tmpfs"
+          fi
+        fi
+      fi
+    fi
+
+    mkdir -p "$DATA_MOUNT/dropbear" "$DATA_MOUNT/config"
+    chmod 700 "$DATA_MOUNT/dropbear" 2>/dev/null || true
+    if [ -L /etc/dropbear ]; then
+      rm -f /etc/dropbear
+    fi
+    mkdir -p /etc/dropbear
+    chmod 700 /etc/dropbear
+    if grep -q " $DATA_MOUNT " /proc/mounts; then
+      if [ ! -f "$DATA_MOUNT/dropbear/dropbear_ed25519_host_key" ] && command -v dropbearkey >/dev/null 2>&1; then
+        dropbearkey -t ed25519 -f "$DATA_MOUNT/dropbear/dropbear_ed25519_host_key" >/dev/null 2>&1 || true
+      fi
+      cp -a "$DATA_MOUNT/dropbear/"* /etc/dropbear/ 2>/dev/null || true
+    fi
+
+    if [ -d "$DATA_MOUNT/etc" ]; then
+      for p in $RESTORE_LIST; do
+        saved="$DATA_MOUNT/etc$p"
+        if [ -e "$saved" ]; then
+          mkdir -p "$(dirname "$p")"
+          cp -a "$saved" "$p"
+        fi
+      done
+    fi
+    ;;
+  stop)
+    sync
+    grep -q " $DATA_MOUNT " /proc/mounts && umount "$DATA_MOUNT" 2>/dev/null || true
+    grep -q " $NV_MOUNT " /proc/mounts && umount "$NV_MOUNT" 2>/dev/null || true
+    ;;
+  restart)
+    "$0" stop
+    "$0" start
+    ;;
+esac

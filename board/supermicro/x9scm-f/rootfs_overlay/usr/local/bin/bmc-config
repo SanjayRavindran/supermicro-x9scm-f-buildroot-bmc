@@ -1,0 +1,65 @@
+#!/bin/sh
+set -e
+
+DATA_DIR="/var/lib/new-bmc"
+DATA_ETC="$DATA_DIR/etc"
+PERSIST_LIST="/root/.ssh/authorized_keys /etc/passwd /etc/shadow /etc/hostname /etc/new-bmc/ipmi.conf"
+
+ensure_data() {
+  [ -d "$DATA_DIR" ] && [ -w "$DATA_DIR" ] || { echo "$DATA_DIR is not writable" >&2; exit 1; }
+  mkdir -p "$DATA_ETC"
+}
+
+case "${1:-status}" in
+  status)
+    grep -E " (/nv|$DATA_DIR) " /proc/mounts || echo "No flash config mounts active"
+    [ -d "$DATA_ETC" ] && ls -la "$DATA_ETC" || true
+    ;;
+  save)
+    ensure_data
+    for p in $PERSIST_LIST; do
+      [ -e "$p" ] || continue
+      dst="$DATA_ETC$p"
+      mkdir -p "$(dirname "$dst")"
+      cp -a "$p" "$dst"
+    done
+    sync
+    echo "Saved configuration to $DATA_ETC"
+    ;;
+  backup)
+    out="${2:-}"
+    [ -n "$out" ] || { echo "Usage: $0 backup <out.tar.gz>" >&2; exit 2; }
+    "$0" save >/dev/null
+    tar -czf "$out" -C "$DATA_DIR" .
+    echo "Backed up $DATA_DIR -> $out"
+    ;;
+  restore)
+    src="${2:-}"
+    [ -f "$src" ] || { echo "Backup archive not found: $src" >&2; exit 1; }
+    ensure_data
+    tar -xzf "$src" -C "$DATA_DIR"
+    for p in $PERSIST_LIST; do
+      saved="$DATA_ETC$p"
+      if [ -e "$saved" ]; then
+        mkdir -p "$(dirname "$p")"
+        cp -a "$saved" "$p"
+      fi
+    done
+    sync
+    echo "Restored configuration from $src"
+    ;;
+  factory-reset)
+    if [ "${2:-}" != "--force" ]; then
+      echo "Refusing factory reset without --force" >&2
+      exit 2
+    fi
+    ensure_data
+    rm -rf "$DATA_DIR"/*
+    sync
+    echo "Cleared $DATA_DIR persistent storage (reboot to apply defaults)"
+    ;;
+  *)
+    echo "Usage: $0 {status|save|backup <out.tar.gz>|restore <in.tar.gz>|factory-reset --force}" >&2
+    exit 2
+    ;;
+esac

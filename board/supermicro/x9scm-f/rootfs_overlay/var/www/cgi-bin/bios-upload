@@ -1,0 +1,103 @@
+#!/bin/sh
+
+PATH="/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+export PATH
+
+EXPECTED_BYTES=8388608
+STAGE_BIN="/tmp/host_bios_upload.bin"
+
+qs_param() {
+  key="$1"
+  printf '%s' "${QUERY_STRING:-}" | tr '&' '\n' | awk -F= -v k="$key" '$1==k {print substr($0, length(k)+2); exit}'
+}
+
+json_err() {
+  status="$1"
+  msg="$2"
+  printf 'Status: %s\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n\r\n{"ok":false,"error":"%s"}\n' "$status" "$msg"
+  exit 0
+}
+
+host_is_fresh() {
+  [ -r /tmp/host_telemetry.json ] || return 1
+  now_s=$(date +%s 2>/dev/null || echo 0)
+  ft_s=$(date -r /tmp/host_telemetry.json +%s 2>/dev/null || echo 0)
+  [ $((now_s - ft_s)) -le 15 ] 2>/dev/null
+}
+
+if [ "${REQUEST_METHOD:-GET}" != "POST" ]; then
+  json_err "405 Method Not Allowed" "POST required"
+fi
+
+mode=$(qs_param mode)
+[ -n "$mode" ] || mode="stage"
+confirm=$(qs_param confirm)
+allow_raw=$(qs_param allow_raw)
+
+clen="${CONTENT_LENGTH:-0}"
+case "$clen" in
+  ''|*[!0-9]*) json_err "400 Bad Request" "Missing or invalid Content-Length" ;;
+esac
+if [ "$clen" -ne "$EXPECTED_BYTES" ] 2>/dev/null; then
+  json_err "400 Bad Request" "ROM must be exact 8388608 bytes (8 MiB), got $clen bytes"
+fi
+
+rm -f "$STAGE_BIN"
+head -c "$clen" > "$STAGE_BIN"
+sz=$(wc -c < "$STAGE_BIN" 2>/dev/null || echo "0")
+if [ "$sz" -ne "$EXPECTED_BYTES" ] 2>/dev/null; then
+  rm -f "$STAGE_BIN"
+  json_err "400 Bad Request" "Incomplete upload ($sz of $EXPECTED_BYTES bytes)"
+fi
+
+ifd_sig=$(dd if="$STAGE_BIN" bs=1 skip=16 count=4 2>/dev/null | hexdump -v -e '1/1 "%02x"')
+ifd_valid="false"
+[ "$ifd_sig" = "5aa5f00f" ] && ifd_valid="true"
+if [ "$ifd_valid" != "true" ] && [ "$allow_raw" != "1" ]; then
+  rm -f "$STAGE_BIN"
+  json_err "400 Bad Request" "Invalid Intel Flash Descriptor signature at 0x10 (got 0x$ifd_sig, expected 5aa5f00f)"
+fi
+
+sha=$(sha256sum "$STAGE_BIN" | awk '{print $1}')
+
+if [ "$mode" = "stage" ]; then
+  rm -f "$STAGE_BIN"
+  printf 'Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n'
+  printf '{"ok":true,"mode":"stage","size":%s,"ifd_valid":%s,"sha256":"%s","message":"Validated 8 MiB ROM cleanly (not written to flash)"}\n' \
+    "$sz" "$ifd_valid" "$sha"
+  exit 0
+fi
+
+if [ "$mode" != "flash" ] || [ "$confirm" != "FLASH_HOST_BIOS" ]; then
+  rm -f "$STAGE_BIN"
+  json_err "400 Bad Request" "Refusing flash without mode=flash and confirm=FLASH_HOST_BIOS"
+fi
+
+g0=$(devmem 0xb8003020 32 2>/dev/null || echo "0")
+if [ $(((g0 >> 11) & 1)) -eq 1 ]; then
+  if ! host_is_fresh; then
+    rm -f "$STAGE_BIN"
+    json_err "409 Conflict" "Host is ON and in-band bmc-host-agent is offline (start agent or power off host)"
+  fi
+  mv -f "$STAGE_BIN" /tmp/host_bios_staged.bin
+  jid="fl-$(date +%s)-$$"
+  printf '{"ok":true,"state":"running","id":"%s","sha256":"%s"}\n' "$jid" "$sha" > /tmp/host_bios_flash.state
+  printf '{"id":"%s","sha256":"%s"}\n' "$jid" "$sha" > /tmp/host_bios_flash.req
+  printf 'Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n{"ok":true,"started":true,"mode":"inband","id":"%s","ifd_valid":%s,"sha256":"%s","message":"Queued in-band flashrom update via host agent (--ifd -i bios)"}\n' \
+    "$jid" "$ifd_valid" "$sha"
+  exit 0
+fi
+
+if out=$(bmc-bios-flash write "$STAGE_BIN" --force 2>&1); then
+  rm -f "$STAGE_BIN"
+  J_OUT="$out" awk -v sz="$sz" -v sha="$sha" -v ifd="$ifd_valid" 'BEGIN {
+    o = ENVIRON["J_OUT"]; gsub(/\r/, "", o); gsub(/\\/, "\\\\", o); gsub(/"/, "\\\"", o); gsub(/\n/, "\\\\n", o);
+    printf "Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n{\"ok\":true,\"mode\":\"flash\",\"size\":%s,\"ifd_valid\":%s,\"sha256\":\"%s\",\"output\":\"%s\"}\n", sz, ifd, sha, o;
+  }'
+else
+  rm -f "$STAGE_BIN"
+  J_OUT="$out" awk 'BEGIN {
+    o = ENVIRON["J_OUT"]; gsub(/\r/, "", o); gsub(/\\/, "\\\\", o); gsub(/"/, "\\\"", o); gsub(/\n/, "\\\\n", o);
+    printf "Status: 500 Internal Server Error\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n\r\n{\"ok\":false,\"error\":\"%s (use Host ON in-band mode on stock X9SCM-F without FIU CS3 mod)\"}\n", o;
+  }'
+fi

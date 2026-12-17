@@ -1,0 +1,26 @@
+From e6cff732f0b263da04d83dfb1840d771922bca33 Mon Sep 17 00:00:00 2001
+From: new-bmc <x9scm-f@local>
+Date: Tue, 15 Dec 2026 13:43:02 +0000
+Subject: [PATCH] net: nuvoton-emc: disable BH in threaded RX ISR
+
+---
+ drivers/net/ethernet/nuvoton/nuvoton-emc.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/drivers/net/ethernet/nuvoton/nuvoton-emc.c b/drivers/net/ethernet/nuvoton/nuvoton-emc.c
+index d202503eb..7612eb532 100644
+--- a/drivers/net/ethernet/nuvoton/nuvoton-emc.c
++++ b/drivers/net/ethernet/nuvoton/nuvoton-emc.c
+@@ -743,7 +743,9 @@ static irqreturn_t emc_rx_threaded_isr(int irq, void *dev_id)
+ {
+ 	struct net_device *netdev = dev_id;
+ 
++	local_bh_disable();
+ 	emc_netdev_rx(netdev);
++	local_bh_enable();
+ 
+ 	return IRQ_HANDLED;
+ }
+-- 
+2.53.0
+

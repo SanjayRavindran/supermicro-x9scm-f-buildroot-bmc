@@ -1,0 +1,95 @@
+#!/bin/sh
+# Binds a single composite high-speed USB gadget onto WPCM450 ChipIdea UDC0
+# (b0005000.usb, IRQ 20): Virtual CD-ROM + Boot Keyboard (/dev/hidg0) +
+# Absolute Mouse (/dev/hidg1). Keeps udc1 (broken FS serial PHY) disabled.
+
+PATH="/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+export PATH
+
+CFG=/sys/kernel/config/usb_gadget
+
+find_udc_by_addr() {
+  pat="$1"
+  for u in /sys/class/udc/*; do
+    [ -e "$u" ] || continue
+    target=$(readlink -f "$u/device" 2>/dev/null || true)
+    case "$target" in
+      *"$pat"*)
+        basename "$u"
+        return 0
+        ;;
+    esac
+  done
+  return 1
+}
+
+bind_composite() {
+  udc="$1"
+  [ -n "$udc" ] || return 0
+  G="$CFG/newbmc_vmass"
+  if [ ! -d "$G" ]; then
+    mkdir -p "$G/strings/0x409" \
+             "$G/configs/c.1/strings/0x409" \
+             "$G/functions/mass_storage.0/lun.0" \
+             "$G/functions/hid.0" \
+             "$G/functions/hid.1"
+
+    echo 0x0557 > "$G/idVendor"
+    echo 0x2221 > "$G/idProduct"
+    echo 0x0100 > "$G/bcdDevice"
+    echo 0x0200 > "$G/bcdUSB"
+    echo "01" > "$G/strings/0x409/serialnumber"
+    echo "ATEN International" > "$G/strings/0x409/manufacturer"
+    echo "buildroot-bmc Virtual Media + HID" > "$G/strings/0x409/product"
+    echo "Virtual CDROM + HID" > "$G/configs/c.1/strings/0x409/configuration"
+
+    # Interface 0: Virtual CD-ROM
+    echo 1 > "$G/functions/mass_storage.0/lun.0/cdrom"
+    echo 1 > "$G/functions/mass_storage.0/lun.0/ro"
+    echo 1 > "$G/functions/mass_storage.0/lun.0/removable"
+
+    # Interface 1: Standard 63-byte USB HID Boot Keyboard (8-byte report)
+    echo 1 > "$G/functions/hid.0/protocol"
+    echo 1 > "$G/functions/hid.0/subclass"
+    echo 8 > "$G/functions/hid.0/report_length"
+    printf '\005\001\011\006\241\001\005\007\031\340\051\347\025\000\045\001\165\001\225\010\201\002\225\001\165\010\201\003\225\005\165\001\005\010\031\001\051\005\221\002\225\001\165\003\221\003\225\006\165\010\025\000\045\145\005\007\031\000\051\145\201\000\300' \
+      > "$G/functions/hid.0/report_desc"
+
+    # Interface 2: Absolute Mouse + Wheel (6-byte report: btn, x_lo, x_hi, y_lo, y_hi, wheel)
+    echo 2 > "$G/functions/hid.1/protocol"
+    echo 1 > "$G/functions/hid.1/subclass"
+    echo 6 > "$G/functions/hid.1/report_length"
+    echo 1 > "$G/functions/hid.1/no_out_endpoint"
+    printf '\005\001\011\002\241\001\011\001\241\000\005\011\031\001\051\003\025\000\045\001\225\003\165\001\201\002\225\001\165\005\201\003\005\001\011\060\011\061\025\000\046\377\177\065\000\106\377\177\165\020\225\002\201\002\011\070\025\201\045\177\165\010\225\001\201\006\300\300' \
+      > "$G/functions/hid.1/report_desc"
+
+    ln -sf "$G/functions/mass_storage.0" "$G/configs/c.1/"
+    ln -sf "$G/functions/hid.0" "$G/configs/c.1/"
+    ln -sf "$G/functions/hid.1" "$G/configs/c.1/"
+  fi
+  echo "$udc" > "$G/UDC"
+  echo "Bound composite newbmc_vmass (CDROM + HID) -> $udc"
+}
+
+case "${1:-start}" in
+  start)
+    mountpoint -q /sys/kernel/config || mount -t configfs none /sys/kernel/config 2>/dev/null || true
+    [ -d "$CFG" ] || exit 0
+    udcs=$(ls /sys/class/udc 2>/dev/null || true)
+    [ -n "$udcs" ] || { echo "No UDCs present yet; skipping USB gadget bind"; exit 0; }
+
+    udc_hs=$(find_udc_by_addr "b0005000.usb" || true)
+    [ -n "$udc_hs" ] || udc_hs=$(echo "$udcs" | awk '{print $1}')
+    bind_composite "$udc_hs" || true
+    (bmc-iso share-automount >/dev/null 2>&1 || true) &
+    ;;
+  stop)
+    for g in "$CFG"/newbmc_*; do
+      [ -d "$g" ] && echo "" > "$g/UDC" 2>/dev/null || true
+    done
+    ;;
+  restart)
+    "$0" stop
+    "$0" start
+    ;;
+esac

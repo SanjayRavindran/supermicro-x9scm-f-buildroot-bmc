@@ -1,0 +1,283 @@
+#!/bin/sh
+set -e
+
+PATH="/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+export PATH
+
+LUN=/sys/kernel/config/usb_gadget/newbmc_vmass/functions/mass_storage.0/lun.0/file
+ISO_DIR=/tmp/iso
+MNT_DIR=/mnt/iso
+SHARE_CONF=/var/lib/new-bmc/config/iso-share.conf
+MAX_ISO_BYTES=$((40 * 1024 * 1024))
+
+SHARE_TYPE=""
+SHARE_TARGET=""
+SHARE_USER=""
+SHARE_PASS=""
+SHARE_OPTS=""
+
+load_share_conf() {
+  SHARE_TYPE=""
+  SHARE_TARGET=""
+  SHARE_USER=""
+  SHARE_PASS=""
+  SHARE_OPTS=""
+  [ -r "$SHARE_CONF" ] || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      type=*)   SHARE_TYPE=${line#type=} ;;
+      target=*) SHARE_TARGET=${line#target=} ;;
+      user=*)   SHARE_USER=${line#user=} ;;
+      pass=*)   SHARE_PASS=${line#pass=} ;;
+      opts=*)   SHARE_OPTS=${line#opts=} ;;
+    esac
+  done < "$SHARE_CONF"
+  [ -n "$SHARE_TYPE" ] && [ -n "$SHARE_TARGET" ]
+}
+
+save_share_conf() {
+  mkdir -p "$(dirname "$SHARE_CONF")"
+  umask 077
+  {
+    printf 'type=%s\n' "$1"
+    printf 'target=%s\n' "$2"
+    printf 'user=%s\n' "$3"
+    printf 'pass=%s\n' "$4"
+    printf 'opts=%s\n' "$5"
+  } > "${SHARE_CONF}.tmp"
+  chmod 600 "${SHARE_CONF}.tmp"
+  mv -f "${SHARE_CONF}.tmp" "$SHARE_CONF"
+}
+
+is_share_mounted() {
+  awk -v mp="$MNT_DIR" '$2 == mp { found=1; exit } END { exit(found ? 0 : 1) }' /proc/mounts 2>/dev/null
+}
+
+eject_if_on_mnt() {
+  [ -e "$LUN" ] || return 0
+  cur=$(cat "$LUN" 2>/dev/null || true)
+  case "$cur" in
+    "$MNT_DIR"/*)
+      printf '\n' > "$LUN" 2>/dev/null || true
+      ;;
+  esac
+}
+
+resolve_ipv4() {
+  host="$1"
+  case "$host" in
+    [0-9]*.[0-9]*.[0-9]*.[0-9]*)
+      printf '%s\n' "$host"
+      return 0
+      ;;
+  esac
+  ip=$(getent ahosts "$host" 2>/dev/null | awk '$1 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ {print $1; exit}')
+  if [ -z "$ip" ] && command -v nslookup >/dev/null 2>&1; then
+    ip=$(nslookup "$host" 2>/dev/null | awk '/^Address [0-9]*: / {for (i=3;i<=NF;i++) if ($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) {print $i; exit}}')
+  fi
+  [ -n "$ip" ] || return 1
+  printf '%s\n' "$ip"
+}
+
+mount_share_ro() {
+  stype="$1"
+  target="$2"
+  suser="$3"
+  spass="$4"
+  sopts="$5"
+  mkdir -p "$MNT_DIR"
+
+  # Reject control characters / newlines / trailing whitespace
+  if printf '%s' "$target" | grep -q '[[:cntrl:]]'; then
+    echo "Invalid target" >&2
+    return 1
+  fi
+
+  extra=""
+  [ -n "$sopts" ] && extra=",$sopts"
+
+  case "$stype" in
+    nfs)
+      case "$target" in
+        *:* ) ;;
+        *) echo "NFS target must look like host:/export/path" >&2; return 1 ;;
+      esac
+      host=${target%%:*}
+      ip=$(resolve_ipv4 "$host" || echo "$host")
+      case "$sopts" in
+        *vers=*)
+          mount -t nfs -o "ro,nolock,soft,timeo=30,retrans=2,addr=${ip}${extra}" "$target" "$MNT_DIR"
+          ;;
+        *)
+          if ! mount -t nfs -o "ro,nolock,soft,timeo=30,retrans=2,vers=3,addr=${ip}${extra}" "$target" "$MNT_DIR" 2>/dev/null; then
+            mount -t nfs -o "ro,nolock,soft,timeo=30,retrans=2,vers=4,addr=${ip}${extra}" "$target" "$MNT_DIR"
+          fi
+          ;;
+      esac
+      ;;
+    cifs)
+      case "$target" in
+        //*) ;;
+        *) echo "SMB target must look like //host/share" >&2; return 1 ;;
+      esac
+      host=${target#//}
+      host=${host%%/*}
+      ip=$(resolve_ipv4 "$host" || echo "$host")
+      if [ -n "$suser" ]; then
+        cred="username=$suser,password=$spass"
+      else
+        cred="guest"
+      fi
+      case "$sopts" in
+        *vers=*)
+          mount -t cifs -o "ro,ip=${ip},${cred}${extra}" "$target" "$MNT_DIR"
+          ;;
+        *)
+          if ! mount -t cifs -o "ro,vers=3.0,ip=${ip},${cred}${extra}" "$target" "$MNT_DIR" 2>/dev/null; then
+            mount -t cifs -o "ro,vers=2.1,ip=${ip},${cred}${extra}" "$target" "$MNT_DIR"
+          fi
+          ;;
+      esac
+      ;;
+    *)
+      echo "Unsupported share type: $stype (expected nfs or cifs)" >&2
+      return 2
+      ;;
+  esac
+}
+
+do_list() {
+  mkdir -p "$ISO_DIR"
+  if is_share_mounted; then
+    find "$MNT_DIR" -maxdepth 2 -type f \( -iname '*.iso' -o -iname '*.img' \) 2>/dev/null | sort || true
+  fi
+  find "$ISO_DIR" -maxdepth 2 -type f \( -iname '*.iso' -o -iname '*.img' \) 2>/dev/null | sort || true
+}
+
+case "${1:-status}" in
+  mount)
+    [ -n "${2:-}" ] || { echo "Usage: $0 mount <path.iso>" >&2; exit 2; }
+    req="$2"
+    case "$req" in
+      /*) ;;
+      *)
+        if is_share_mounted && [ -f "$MNT_DIR/$req" ]; then
+          req="$MNT_DIR/$req"
+        else
+          req="$ISO_DIR/$req"
+        fi
+        ;;
+    esac
+    canon=$(readlink -f "$req" 2>/dev/null || true)
+    [ -n "$canon" ] && [ -f "$canon" ] || { echo "ISO file not found: $2" >&2; exit 1; }
+    case "$canon" in
+      "$MNT_DIR"/*|"$ISO_DIR"/*) ;;
+      *) echo "Refusing ISO path outside $MNT_DIR or $ISO_DIR" >&2; exit 1 ;;
+    esac
+    [ -e "$LUN" ] || { echo "Virtual media LUN not bound ($LUN)" >&2; exit 1; }
+    printf '\n' > "$LUN" 2>/dev/null || true
+    bmc-http-nbd --stop /dev/nbd0 >/dev/null 2>&1 || true
+    printf "%s" "$canon" > "$LUN"
+    echo "Mounted: $canon"
+    ;;
+  mount-url)
+    url="${2:-}"
+    case "$url" in
+      http://*) ;;
+      *) echo "Only http:// URLs supported for live HTTP Range streaming" >&2; exit 2 ;;
+    esac
+    [ -e "$LUN" ] || { echo "Virtual media LUN not bound ($LUN)" >&2; exit 1; }
+    printf '\n' > "$LUN" 2>/dev/null || true
+    bmc-http-nbd --stop /dev/nbd0 >/dev/null 2>&1 || true
+    if [ -b /dev/nbd0 ] && command -v bmc-http-nbd >/dev/null 2>&1; then
+      out=$(bmc-http-nbd "$url" /dev/nbd0 2>&1) || {
+        echo "Live HTTP Range NBD stream failed: $out" >&2
+        exit 1
+      }
+      printf "%s" "/dev/nbd0" > "$LUN"
+      sz=""
+      [ -r /var/run/bmc-http-nbd.info ] && sz=$(awk -F= '$1=="size"{print $2}' /var/run/bmc-http-nbd.info 2>/dev/null || true)
+      echo "Mounted Live HTTP ISO via /dev/nbd0: $url (${sz:-unknown} bytes)"
+    else
+      mkdir -p "$ISO_DIR"
+      fname=$(basename "${url%%\?*}")
+      [ -n "$fname" ] || fname="remote.iso"
+      dest="$ISO_DIR/$fname"
+      wget -q -O "$dest" "$url"
+      sz=$(wc -c < "$dest")
+      if [ "$sz" -le 0 ] || [ "$sz" -gt "$MAX_ISO_BYTES" ]; then
+        rm -f "$dest"
+        echo "ISO size out of range ($sz bytes, max $MAX_ISO_BYTES)" >&2
+        exit 1
+      fi
+      printf "%s" "$dest" > "$LUN"
+      echo "Mounted URL to RAM: $dest ($sz bytes)"
+    fi
+    ;;
+  share-status)
+    load_share_conf || true
+    mounted=0
+    is_share_mounted && mounted=1
+    has_pass=0
+    [ -n "$SHARE_PASS" ] && has_pass=1
+    printf 'type=%s\ntarget=%s\nuser=%s\nhas_pass=%s\nopts=%s\nmounted=%s\n' \
+      "$SHARE_TYPE" "$SHARE_TARGET" "$SHARE_USER" "$has_pass" "$SHARE_OPTS" "$mounted"
+    ;;
+  share-set)
+    stype="${2:-}"
+    target="${3:-}"
+    suser="${4:-}"
+    spass="${5:-}"
+    sopts="${6:-}"
+    [ -n "$stype" ] && [ -n "$target" ] || {
+      echo "Usage: $0 share-set <nfs|cifs> <target> [user] [pass] [opts]" >&2
+      exit 2
+    }
+    if [ -z "$spass" ] && load_share_conf && [ "$SHARE_TYPE" = "$stype" ] && [ "$SHARE_TARGET" = "$target" ] && [ "$SHARE_USER" = "$suser" ]; then
+      spass="$SHARE_PASS"
+    fi
+    eject_if_on_mnt
+    if is_share_mounted; then
+      umount "$MNT_DIR" 2>/dev/null || umount -l "$MNT_DIR" 2>/dev/null || true
+    fi
+    mount_share_ro "$stype" "$target" "$suser" "$spass" "$sopts"
+    save_share_conf "$stype" "$target" "$suser" "$spass" "$sopts"
+    echo "Share mounted RO at $MNT_DIR ($stype: $target)"
+    ;;
+  share-unmount)
+    eject_if_on_mnt
+    if is_share_mounted; then
+      umount "$MNT_DIR" 2>/dev/null || umount -l "$MNT_DIR" 2>/dev/null || true
+    fi
+    rm -f "$SHARE_CONF"
+    echo "Share unmounted and cleared"
+    ;;
+  share-automount)
+    load_share_conf || exit 0
+    is_share_mounted && exit 0
+    mount_share_ro "$SHARE_TYPE" "$SHARE_TARGET" "$SHARE_USER" "$SHARE_PASS" "$SHARE_OPTS" >/dev/null 2>&1 || true
+    ;;
+  list)
+    do_list
+    ;;
+  eject)
+    [ -e "$LUN" ] && printf '\n' > "$LUN" 2>/dev/null || true
+    bmc-http-nbd --stop /dev/nbd0 >/dev/null 2>&1 || true
+    echo "Ejected virtual CD-ROM"
+    ;;
+  status)
+    lun_val=""
+    [ -e "$LUN" ] && lun_val=$(cat "$LUN" 2>/dev/null || true)
+    if [ "$lun_val" = "/dev/nbd0" ] && [ -r /var/run/bmc-http-nbd.info ]; then
+      u=$(awk -F= '$1=="url"{print substr($0,5)}' /var/run/bmc-http-nbd.info 2>/dev/null || true)
+      s=$(awk -F= '$1=="size"{print $2}' /var/run/bmc-http-nbd.info 2>/dev/null || true)
+      echo "/dev/nbd0 -> $u (${s:-0} B)"
+    else
+      echo "${lun_val:-"(unbound)"}"
+    fi
+    ;;
+  *)
+    echo "Usage: $0 {mount <path.iso>|mount-url <http://...>|list|eject|status|share-status|share-set <nfs|cifs> <target> [user] [pass] [opts]|share-unmount|share-automount}" >&2
+    exit 2
+    ;;
+esac

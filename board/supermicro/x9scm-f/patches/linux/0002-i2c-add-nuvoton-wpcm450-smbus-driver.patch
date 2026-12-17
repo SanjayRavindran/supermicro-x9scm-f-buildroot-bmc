@@ -1,0 +1,555 @@
+From 2a5e615e1a35f25c4cf72496b7a22af418b76748 Mon Sep 17 00:00:00 2001
+From: new-bmc <x9scm-f@local>
+Date: Tue, 15 Dec 2026 13:02:20 +0000
+Subject: [PATCH] i2c: add Nuvoton WPCM450 SMBus controller driver
+
+---
+ drivers/i2c/busses/Kconfig       |  10 +
+ drivers/i2c/busses/Makefile      |   1 +
+ drivers/i2c/busses/i2c-wpcm450.c | 501 +++++++++++++++++++++++++++++++
+ 3 files changed, 512 insertions(+)
+ create mode 100644 drivers/i2c/busses/i2c-wpcm450.c
+
+diff --git a/drivers/i2c/busses/Kconfig b/drivers/i2c/busses/Kconfig
+index 97989c914..49e17d09a 100644
+--- a/drivers/i2c/busses/Kconfig
++++ b/drivers/i2c/busses/Kconfig
+@@ -883,6 +883,16 @@ config I2C_NPCM
+ 	  controllers.
+ 	  Driver can also support slave mode (select I2C_SLAVE).
+ 
++config I2C_WPCM450
++	tristate "Nuvoton WPCM450 I2C/SMBus Controller"
++	depends on ARCH_WPCM450 || COMPILE_TEST
++	default y if ARCH_WPCM450
++	help
++	  Say Y here to include support for the Nuvoton WPCM450 SMBus/I2C
++	  controllers (SMB0-SMB5) in master mode.
++
++	  This driver can also be built as a module as i2c-wpcm450.
++
+ config I2C_OCORES
+ 	tristate "OpenCores I2C Controller"
+ 	help
+diff --git a/drivers/i2c/busses/Makefile b/drivers/i2c/busses/Makefile
+index aa0ee8ecd..cee73ddb1 100644
+--- a/drivers/i2c/busses/Makefile
++++ b/drivers/i2c/busses/Makefile
+@@ -87,6 +87,7 @@ obj-$(CONFIG_I2C_MV64XXX)	+= i2c-mv64xxx.o
+ obj-$(CONFIG_I2C_MXS)		+= i2c-mxs.o
+ obj-$(CONFIG_I2C_NOMADIK)	+= i2c-nomadik.o
+ obj-$(CONFIG_I2C_NPCM)		+= i2c-npcm7xx.o
++obj-$(CONFIG_I2C_WPCM450)	+= i2c-wpcm450.o
+ obj-$(CONFIG_I2C_OCORES)	+= i2c-ocores.o
+ obj-$(CONFIG_I2C_OMAP)		+= i2c-omap.o
+ obj-$(CONFIG_I2C_OWL)		+= i2c-owl.o
+diff --git a/drivers/i2c/busses/i2c-wpcm450.c b/drivers/i2c/busses/i2c-wpcm450.c
+new file mode 100644
+index 000000000..37924d529
+--- /dev/null
++++ b/drivers/i2c/busses/i2c-wpcm450.c
+@@ -0,0 +1,501 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Nuvoton WPCM450 SMBus/I2C master controller driver
++ */
++
++#include <linux/bitfield.h>
++#include <linux/clk.h>
++#include <linux/completion.h>
++#include <linux/delay.h>
++#include <linux/err.h>
++#include <linux/i2c.h>
++#include <linux/interrupt.h>
++#include <linux/io.h>
++#include <linux/iopoll.h>
++#include <linux/kernel.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/reset.h>
++#include <linux/spinlock.h>
++
++/* WPCM450 SMBus registers (even 8-bit offsets) */
++#define WPCM_SMBSDA		0x00
++#define WPCM_SMBST		0x02
++#define WPCM_SMBCST		0x04
++#define WPCM_SMBCTL1		0x06
++#define WPCM_SMBADDR1		0x08
++#define WPCM_SMBCTL2		0x0a
++#define WPCM_SMBADDR2		0x0c
++#define WPCM_SMBCTL3		0x0e
++
++/* WPCM_SMBST bits */
++#define SMBST_SLVSTP		BIT(7)
++#define SMBST_SDAST		BIT(6)
++#define SMBST_BER		BIT(5)
++#define SMBST_NEGACK		BIT(4)
++#define SMBST_STASTR		BIT(3)
++#define SMBST_NMATCH		BIT(2)
++#define SMBST_MASTER		BIT(1)
++#define SMBST_XMIT		BIT(0)
++
++/* WPCM_SMBCST bits */
++#define SMBCST_TGSCL		BIT(5)
++#define SMBCST_TSDA		BIT(4)
++#define SMBCST_BB		BIT(1)
++#define SMBCST_BUSY		BIT(0)
++
++/* WPCM_SMBCTL1 bits */
++#define SMBCTL1_STASTRE		BIT(7)
++#define SMBCTL1_NMINTE		BIT(6)
++#define SMBCTL1_GCMEN		BIT(5)
++#define SMBCTL1_ACK		BIT(4)
++#define SMBCTL1_INTEN		BIT(2)
++#define SMBCTL1_STOP		BIT(1)
++#define SMBCTL1_START		BIT(0)
++
++/* WPCM_SMBCTL2 bits */
++#define SMBCTL2_ENABLE		BIT(0)
++#define SMBCTL2_SCLFRQ_LOW_MASK	GENMASK(7, 1)
++
++/* WPCM_SMBCTL3 bits */
++#define SMBCTL3_400K_MODE	BIT(2)
++#define SMBCTL3_SCLFRQ_HIGH_MASK GENMASK(1, 0)
++
++#define WPCM_I2C_DEFAULT_FREQ	100000
++#define WPCM_I2C_TIMEOUT_MS	300
++
++enum wpcm_i2c_state {
++	WPCM_I2C_IDLE = 0,
++	WPCM_I2C_START_ADDR,
++	WPCM_I2C_WRITE,
++	WPCM_I2C_READ,
++};
++
++struct wpcm450_i2c {
++	struct device *dev;
++	struct i2c_adapter adap;
++	void __iomem *base;
++	struct clk *clk;
++	struct reset_control *rst;
++	struct completion done;
++	spinlock_t lock;
++
++	struct i2c_msg *msgs;
++	int num_msgs;
++	int msg_idx;
++	int byte_idx;
++	enum wpcm_i2c_state state;
++	int err;
++	u32 bus_freq;
++};
++
++static inline u8 wpcm_read(struct wpcm450_i2c *bus, unsigned int reg)
++{
++	return ioread8(bus->base + reg);
++}
++
++static inline void wpcm_write(struct wpcm450_i2c *bus, unsigned int reg, u8 val)
++{
++	iowrite8(val, bus->base + reg);
++}
++
++static void wpcm450_i2c_init_hw(struct wpcm450_i2c *bus)
++{
++	unsigned long rate = clk_get_rate(bus->clk);
++	u32 sclfrq;
++	u8 ctl3;
++
++	/* Disable before changing SCL frequency */
++	wpcm_write(bus, WPCM_SMBCTL2, 0);
++	wpcm_write(bus, WPCM_SMBCTL1, 0);
++	wpcm_write(bus, WPCM_SMBADDR1, 0);
++	wpcm_write(bus, WPCM_SMBADDR2, 0);
++
++	if (rate > 0 && bus->bus_freq > 0)
++		sclfrq = clamp_t(u32, DIV_ROUND_UP(rate, 4 * bus->bus_freq), 7, 511);
++	else
++		sclfrq = 0x7d; /* 125 (~100 kHz default on 45-50 MHz APB) */
++
++	ctl3 = FIELD_PREP(SMBCTL3_SCLFRQ_HIGH_MASK, sclfrq >> 7);
++	if (bus->bus_freq >= 400000)
++		ctl3 |= SMBCTL3_400K_MODE;
++	wpcm_write(bus, WPCM_SMBCTL3, ctl3);
++
++	/* Enable controller with computed SCLFRQ[6:0] */
++	wpcm_write(bus, WPCM_SMBCTL2,
++		   FIELD_PREP(SMBCTL2_SCLFRQ_LOW_MASK, sclfrq & 0x7f) |
++		   SMBCTL2_ENABLE);
++
++	/* Clear latched W1C status bits */
++	wpcm_write(bus, WPCM_SMBST,
++		   SMBST_SLVSTP | SMBST_BER | SMBST_NEGACK |
++		   SMBST_STASTR | SMBST_NMATCH);
++	wpcm_write(bus, WPCM_SMBCST, SMBCST_BB);
++}
++
++static void wpcm450_i2c_reset_hw(struct wpcm450_i2c *bus)
++{
++	wpcm_write(bus, WPCM_SMBCTL1, 0);
++	if (bus->rst) {
++		reset_control_assert(bus->rst);
++		udelay(50);
++		reset_control_deassert(bus->rst);
++	} else {
++		u8 ctl2 = wpcm_read(bus, WPCM_SMBCTL2);
++
++		wpcm_write(bus, WPCM_SMBCTL2, ctl2 & ~SMBCTL2_ENABLE);
++		udelay(50);
++		wpcm_write(bus, WPCM_SMBCTL2, ctl2 | SMBCTL2_ENABLE);
++	}
++	wpcm450_i2c_init_hw(bus);
++}
++
++static void wpcm450_i2c_recover(struct wpcm450_i2c *bus)
++{
++	u8 cst;
++	int i;
++
++	cst = wpcm_read(bus, WPCM_SMBCST);
++	if (!(cst & (SMBCST_BB | SMBCST_BUSY)) && (cst & SMBCST_TSDA))
++		return;
++
++	for (i = 0; i < 9; i++) {
++		if (wpcm_read(bus, WPCM_SMBCST) & SMBCST_TSDA)
++			break;
++		wpcm_write(bus, WPCM_SMBCST,
++			   wpcm_read(bus, WPCM_SMBCST) | SMBCST_TGSCL);
++		udelay(10);
++	}
++
++	wpcm_write(bus, WPCM_SMBCTL1, SMBCTL1_STOP);
++	udelay(20);
++	wpcm_write(bus, WPCM_SMBCST, SMBCST_BB);
++	wpcm_write(bus, WPCM_SMBST,
++		   SMBST_SLVSTP | SMBST_BER | SMBST_NEGACK |
++		   SMBST_STASTR | SMBST_NMATCH);
++
++	cst = wpcm_read(bus, WPCM_SMBCST);
++	if (cst & (SMBCST_BB | SMBCST_BUSY))
++		wpcm450_i2c_reset_hw(bus);
++}
++
++static void wpcm450_i2c_finish(struct wpcm450_i2c *bus, int err)
++{
++	u8 ctl1 = wpcm_read(bus, WPCM_SMBCTL1);
++
++	ctl1 &= ~(SMBCTL1_INTEN | SMBCTL1_STASTRE);
++	wpcm_write(bus, WPCM_SMBCTL1, ctl1);
++	bus->state = WPCM_I2C_IDLE;
++	bus->err = err;
++	complete(&bus->done);
++}
++
++static void wpcm450_i2c_issue_stop_and_finish(struct wpcm450_i2c *bus, int err)
++{
++	u8 ctl1 = wpcm_read(bus, WPCM_SMBCTL1);
++
++	ctl1 &= ~(SMBCTL1_INTEN | SMBCTL1_STASTRE | SMBCTL1_ACK);
++	ctl1 |= SMBCTL1_STOP;
++	wpcm_write(bus, WPCM_SMBCTL1, ctl1);
++	bus->state = WPCM_I2C_IDLE;
++	bus->err = err;
++	complete(&bus->done);
++}
++
++static void wpcm450_i2c_start_msg(struct wpcm450_i2c *bus, bool restart)
++{
++	struct i2c_msg *msg = &bus->msgs[bus->msg_idx];
++	u8 ctl1 = SMBCTL1_INTEN | SMBCTL1_START;
++
++	bus->byte_idx = 0;
++	bus->state = WPCM_I2C_START_ADDR;
++
++	/*
++	 * Stall after address ACK when performing a 0-byte quick command
++	 * or a 1-byte read so we can safely arm STOP or NACK before data
++	 * clocks run.
++	 */
++	if (msg->len == 0 || ((msg->flags & I2C_M_RD) && msg->len == 1))
++		ctl1 |= SMBCTL1_STASTRE;
++
++	if (restart)
++		ctl1 |= SMBCTL1_START;
++
++	wpcm_write(bus, WPCM_SMBCTL1, ctl1);
++
++	if (restart) {
++		u8 addr = i2c_8bit_addr_from_msg(msg);
++
++		bus->state = (msg->flags & I2C_M_RD) ?
++			     WPCM_I2C_READ : WPCM_I2C_WRITE;
++		wpcm_write(bus, WPCM_SMBSDA, addr);
++	}
++}
++
++static irqreturn_t wpcm450_i2c_irq(int irq, void *dev_id)
++{
++	struct wpcm450_i2c *bus = dev_id;
++	struct i2c_msg *msg;
++	unsigned long flags;
++	u8 st;
++
++	spin_lock_irqsave(&bus->lock, flags);
++
++	if (bus->state == WPCM_I2C_IDLE) {
++		spin_unlock_irqrestore(&bus->lock, flags);
++		return IRQ_NONE;
++	}
++
++	st = wpcm_read(bus, WPCM_SMBST);
++	if (!(st & (SMBST_SDAST | SMBST_BER | SMBST_NEGACK | SMBST_STASTR))) {
++		spin_unlock_irqrestore(&bus->lock, flags);
++		return IRQ_NONE;
++	}
++
++	if (st & SMBST_BER) {
++		wpcm_write(bus, WPCM_SMBST, SMBST_BER);
++		wpcm450_i2c_issue_stop_and_finish(bus, -EAGAIN);
++		goto out;
++	}
++
++	if (st & SMBST_NEGACK) {
++		wpcm_write(bus, WPCM_SMBST, SMBST_NEGACK);
++		wpcm450_i2c_issue_stop_and_finish(bus, -ENXIO);
++		goto out;
++	}
++
++	msg = &bus->msgs[bus->msg_idx];
++
++	if (st & SMBST_STASTR) {
++		u8 ctl1 = wpcm_read(bus, WPCM_SMBCTL1);
++
++		ctl1 &= ~SMBCTL1_STASTRE;
++		if (msg->len == 0) {
++			/* 0-byte quick command succeeded */
++			if (bus->msg_idx + 1 < bus->num_msgs) {
++				wpcm_write(bus, WPCM_SMBCTL1, ctl1);
++				wpcm_write(bus, WPCM_SMBST, SMBST_STASTR);
++				bus->msg_idx++;
++				wpcm450_i2c_start_msg(bus, true);
++			} else {
++				wpcm_write(bus, WPCM_SMBCTL1,
++					   (ctl1 & ~SMBCTL1_INTEN) | SMBCTL1_STOP);
++				wpcm_write(bus, WPCM_SMBST, SMBST_STASTR);
++				wpcm450_i2c_finish(bus, 0);
++			}
++			goto out;
++		}
++
++		if ((msg->flags & I2C_M_RD) && msg->len == 1)
++			ctl1 |= SMBCTL1_ACK;
++
++		wpcm_write(bus, WPCM_SMBCTL1, ctl1);
++		wpcm_write(bus, WPCM_SMBST, SMBST_STASTR);
++		goto out;
++	}
++
++	if (!(st & SMBST_SDAST))
++		goto out;
++
++	if (bus->state == WPCM_I2C_START_ADDR) {
++		bus->state = (msg->flags & I2C_M_RD) ?
++			     WPCM_I2C_READ : WPCM_I2C_WRITE;
++		wpcm_write(bus, WPCM_SMBSDA, i2c_8bit_addr_from_msg(msg));
++		goto out;
++	}
++
++	if (bus->state == WPCM_I2C_WRITE) {
++		if (bus->byte_idx < msg->len) {
++			wpcm_write(bus, WPCM_SMBSDA, msg->buf[bus->byte_idx++]);
++			goto out;
++		}
++
++		/* Current write message completely shifted out and ACKed */
++		if (bus->msg_idx + 1 < bus->num_msgs) {
++			bus->msg_idx++;
++			wpcm450_i2c_start_msg(bus, true);
++		} else {
++			wpcm450_i2c_issue_stop_and_finish(bus, 0);
++		}
++		goto out;
++	}
++
++	/* WPCM_I2C_READ */
++	if (bus->byte_idx == msg->len - 1) {
++		u8 ctl1 = wpcm_read(bus, WPCM_SMBCTL1);
++
++		/* Set STOP/RE-START before reading final byte from SMBSDA */
++		if (bus->msg_idx + 1 < bus->num_msgs) {
++			msg->buf[bus->byte_idx++] = wpcm_read(bus, WPCM_SMBSDA);
++			wpcm_write(bus, WPCM_SMBCTL1, ctl1 & ~SMBCTL1_ACK);
++			bus->msg_idx++;
++			wpcm450_i2c_start_msg(bus, true);
++		} else {
++			ctl1 = (ctl1 & ~(SMBCTL1_INTEN | SMBCTL1_ACK)) | SMBCTL1_STOP;
++			wpcm_write(bus, WPCM_SMBCTL1, ctl1);
++			msg->buf[bus->byte_idx++] = wpcm_read(bus, WPCM_SMBSDA);
++			wpcm450_i2c_finish(bus, 0);
++		}
++		goto out;
++	}
++
++	if (bus->byte_idx == msg->len - 2) {
++		/* Arm NACK so next (final) byte gets NACKed on the wire */
++		wpcm_write(bus, WPCM_SMBCTL1,
++			   wpcm_read(bus, WPCM_SMBCTL1) | SMBCTL1_ACK);
++	}
++
++	msg->buf[bus->byte_idx++] = wpcm_read(bus, WPCM_SMBSDA);
++
++out:
++	spin_unlock_irqrestore(&bus->lock, flags);
++	return IRQ_HANDLED;
++}
++
++static int wpcm450_i2c_xfer(struct i2c_adapter *adap, struct i2c_msg *msgs, int num)
++{
++	struct wpcm450_i2c *bus = i2c_get_adapdata(adap);
++	unsigned long flags;
++	long timeout;
++	u8 cst;
++	int ret;
++
++	if (!num)
++		return 0;
++
++	wpcm450_i2c_recover(bus);
++
++	reinit_completion(&bus->done);
++	spin_lock_irqsave(&bus->lock, flags);
++	bus->msgs = msgs;
++	bus->num_msgs = num;
++	bus->msg_idx = 0;
++	bus->err = 0;
++	wpcm450_i2c_start_msg(bus, false);
++	spin_unlock_irqrestore(&bus->lock, flags);
++
++	timeout = wait_for_completion_timeout(&bus->done,
++					      msecs_to_jiffies(WPCM_I2C_TIMEOUT_MS));
++	if (timeout == 0) {
++		spin_lock_irqsave(&bus->lock, flags);
++		wpcm450_i2c_issue_stop_and_finish(bus, -ETIMEDOUT);
++		spin_unlock_irqrestore(&bus->lock, flags);
++		wpcm450_i2c_reset_hw(bus);
++		return -ETIMEDOUT;
++	}
++
++	/* Ensure STOP finishes cleanly on the wire before next transaction */
++	ret = readb_poll_timeout(bus->base + WPCM_SMBCST, cst,
++				 !(cst & SMBCST_BUSY), 10, 2000);
++	if (ret && !bus->err)
++		wpcm450_i2c_reset_hw(bus);
++
++	return bus->err ? bus->err : num;
++}
++
++static u32 wpcm450_i2c_func(struct i2c_adapter *adap)
++{
++	return I2C_FUNC_I2C | I2C_FUNC_SMBUS_EMUL;
++}
++
++static const struct i2c_algorithm wpcm450_i2c_algo = {
++	.master_xfer = wpcm450_i2c_xfer,
++	.functionality = wpcm450_i2c_func,
++};
++
++static int wpcm450_i2c_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct wpcm450_i2c *bus;
++	int irq, ret, id;
++
++	bus = devm_kzalloc(dev, sizeof(*bus), GFP_KERNEL);
++	if (!bus)
++		return -ENOMEM;
++
++	bus->dev = dev;
++	spin_lock_init(&bus->lock);
++	init_completion(&bus->done);
++
++	bus->base = devm_platform_ioremap_resource(pdev, 0);
++	if (IS_ERR(bus->base))
++		return PTR_ERR(bus->base);
++
++	bus->clk = devm_clk_get_enabled(dev, NULL);
++	if (IS_ERR(bus->clk))
++		return PTR_ERR(bus->clk);
++
++	bus->rst = devm_reset_control_get_optional_exclusive(dev, NULL);
++	if (IS_ERR(bus->rst))
++		return PTR_ERR(bus->rst);
++	if (bus->rst)
++		reset_control_deassert(bus->rst);
++
++	if (of_property_read_u32(dev->of_node, "clock-frequency", &bus->bus_freq))
++		bus->bus_freq = WPCM_I2C_DEFAULT_FREQ;
++
++	wpcm450_i2c_init_hw(bus);
++
++	irq = platform_get_irq(pdev, 0);
++	if (irq < 0)
++		return irq;
++
++	/* SMB0/1/2 share AIC IRQ 26 on WPCM450 */
++	ret = devm_request_irq(dev, irq, wpcm450_i2c_irq, IRQF_SHARED,
++			       dev_name(dev), bus);
++	if (ret)
++		return ret;
++
++	bus->adap.owner = THIS_MODULE;
++	bus->adap.algo = &wpcm450_i2c_algo;
++	bus->adap.dev.parent = dev;
++	bus->adap.dev.of_node = dev->of_node;
++	bus->adap.retries = 2;
++	snprintf(bus->adap.name, sizeof(bus->adap.name), "wpcm450-i2c");
++	i2c_set_adapdata(&bus->adap, bus);
++
++	id = of_alias_get_id(dev->of_node, "i2c");
++	if (id >= 0) {
++		bus->adap.nr = id;
++		ret = i2c_add_numbered_adapter(&bus->adap);
++	} else {
++		ret = i2c_add_adapter(&bus->adap);
++	}
++	if (ret)
++		return ret;
++
++	platform_set_drvdata(pdev, bus);
++	dev_info(dev, "WPCM450 I2C bus %d registered (%u Hz, irq %d)\n",
++		 bus->adap.nr, bus->bus_freq, irq);
++	return 0;
++}
++
++static void wpcm450_i2c_remove(struct platform_device *pdev)
++{
++	struct wpcm450_i2c *bus = platform_get_drvdata(pdev);
++
++	wpcm_write(bus, WPCM_SMBCTL1, 0);
++	wpcm_write(bus, WPCM_SMBCTL2, 0);
++	i2c_del_adapter(&bus->adap);
++}
++
++static const struct of_device_id wpcm450_i2c_of_match[] = {
++	{ .compatible = "nuvoton,wpcm450-i2c" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, wpcm450_i2c_of_match);
++
++static struct platform_driver wpcm450_i2c_driver = {
++	.probe = wpcm450_i2c_probe,
++	.remove_new = wpcm450_i2c_remove,
++	.driver = {
++		.name = "wpcm450-i2c",
++		.of_match_table = wpcm450_i2c_of_match,
++	},
++};
++module_platform_driver(wpcm450_i2c_driver);
++
++MODULE_AUTHOR("new-bmc");
++MODULE_DESCRIPTION("Nuvoton WPCM450 SMBus/I2C controller driver");
++MODULE_LICENSE("GPL");
+-- 
+2.53.0
+

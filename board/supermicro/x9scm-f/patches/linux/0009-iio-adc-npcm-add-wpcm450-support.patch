@@ -1,0 +1,47 @@
+From e6475a180c0d0d72892cbf381fd799e2847fc658 Mon Sep 17 00:00:00 2001
+From: new-bmc <x9scm-f@local>
+Date: Tue, 15 Dec 2026 15:58:50 +0000
+Subject: [PATCH 3/3] iio: adc: npcm: add Nuvoton WPCM450 ADC support
+
+---
+ drivers/iio/adc/npcm_adc.c | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/iio/adc/npcm_adc.c b/drivers/iio/adc/npcm_adc.c
+index 3a55465..2abc7e2 100644
+--- a/drivers/iio/adc/npcm_adc.c
++++ b/drivers/iio/adc/npcm_adc.c
+@@ -106,8 +106,8 @@ static irqreturn_t npcm_adc_isr(int irq, void *data)
+ 	regtemp = ioread32(info->regs + NPCM_ADCCON);
+ 	if (regtemp & NPCM_ADCCON_ADC_INT_ST) {
+ 		iowrite32(regtemp, info->regs + NPCM_ADCCON);
+-		wake_up_interruptible(&info->wq);
+ 		info->int_status = true;
++		wake_up_interruptible(&info->wq);
+ 	}
+ 
+ 	return IRQ_HANDLED;
+@@ -194,6 +194,7 @@ static const struct iio_info npcm_adc_iio_info = {
+ };
+ 
+ static const struct of_device_id npcm_adc_match[] = {
++	{ .compatible = "nuvoton,wpcm450-adc", .data = &npxm7xx_adc_info},
+ 	{ .compatible = "nuvoton,npcm750-adc", .data = &npxm7xx_adc_info},
+ 	{ .compatible = "nuvoton,npcm845-adc", .data = &npxm8xx_adc_info},
+ 	{ /* sentinel */ }
+@@ -237,6 +238,12 @@ static int npcm_adc_probe(struct platform_device *pdev)
+ 		return PTR_ERR(info->adc_clk);
+ 	}
+ 
++	ret = clk_prepare_enable(info->adc_clk);
++	if (ret)
++		return ret;
++
++	reset_control_deassert(info->reset);
++
+ 	/* calculate ADC clock sample rate */
+ 	reg_con = ioread32(info->regs + NPCM_ADCCON);
+ 	div = reg_con & NPCM_ADCCON_DIV_MASK;
+-- 
+2.53.0
+

@@ -1,0 +1,368 @@
+// SPDX-License-Identifier: GPL-2.0
+/dts-v1/;
+
+/* Top 16 MiB of 128 MiB DDR2 is dedicated to the integrated 2D/VGA core */
+/memreserve/ 0x07000000 0x01000000;
+
+#include "nuvoton/nuvoton-wpcm450.dtsi"
+#include <dt-bindings/clock/nuvoton,wpcm450-clk.h>
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/linux-event-codes.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+
+/ {
+	model = "Supermicro X9SCM-F BMC";
+	compatible = "supermicro,x9scm-f-bmc", "nuvoton,wpcm450";
+
+	aliases {
+		serial0 = &serial0;
+		serial1 = &serial1;
+		i2c0 = &i2c0;
+		i2c1 = &i2c1;
+		i2c2 = &i2c2;
+		i2c3 = &i2c3;
+		i2c4 = &i2c4;
+		i2c5 = &i2c5;
+	};
+
+	chosen {
+		bootargs = "console=ttyS0,115200n8 earlyprintk";
+		stdout-path = "serial0:115200n8";
+	};
+
+	memory@0 {
+		device_type = "memory";
+		reg = <0x0 0x08000000>;
+	};
+
+	gpio-keys {
+		compatible = "gpio-keys";
+		pinctrl-names = "default";
+		pinctrl-0 = <&key_pins>;
+
+		uid-button {
+			label = "UID Button";
+			linux,code = <KEY_HOME>;
+			gpios = <&gpio0 14 GPIO_ACTIVE_HIGH>;
+		};
+	};
+
+	gpio-leds {
+		compatible = "gpio-leds";
+		pinctrl-names = "default";
+		pinctrl-0 = <&led_pins>;
+
+		led-uid {
+			label = "uid";
+			gpios = <&gpio1 7 GPIO_ACTIVE_HIGH>;
+		};
+
+		led-heartbeat {
+			label = "heartbeat";
+			gpios = <&gpio1 4 GPIO_ACTIVE_LOW>;
+			linux,default-trigger = "heartbeat";
+		};
+
+		led-overheat {
+			label = "overheat";
+			gpios = <&gpio5 3 GPIO_ACTIVE_LOW>;
+		};
+	};
+
+	usb_phy0: usb-phy0 {
+		compatible = "usb-nop-xceiv";
+		#phy-cells = <0>;
+	};
+
+	usb_phy1: usb-phy1 {
+		compatible = "usb-nop-xceiv";
+		#phy-cells = <0>;
+	};
+
+	soc {
+		/*
+		 * WPCM450 LPC KCS channels (0xca2/0xca3 on host LPC, IRQ 9).
+		 * Size is capped at 0x42 so BPC Port 0x80 snooping registers
+		 * at 0xb8008046..0xb800804c remain unclaimed and collision-free.
+		 */
+		lpc_kcs: lpc-kcs@b8008000 {
+			compatible = "nuvoton,npcm750-lpc-kcs", "simple-mfd", "syscon";
+			reg = <0xb8008000 0x42>;
+			reg-io-width = <1>;
+			#address-cells = <1>;
+			#size-cells = <1>;
+			ranges = <0x0 0xb8008000 0x42>;
+
+			kcs1: kcs1@0 {
+				compatible = "nuvoton,npcm750-kcs-bmc";
+				reg = <0x0 0x42>;
+				interrupts = <9 IRQ_TYPE_LEVEL_HIGH>;
+				kcs_chan = <1>;
+				status = "okay";
+			};
+
+			kcs2: kcs2@0 {
+				compatible = "nuvoton,npcm750-kcs-bmc";
+				reg = <0x0 0x42>;
+				interrupts = <9 IRQ_TYPE_LEVEL_HIGH>;
+				kcs_chan = <2>;
+				status = "disabled";
+			};
+
+			kcs3: kcs3@0 {
+				compatible = "nuvoton,npcm750-kcs-bmc";
+				reg = <0x0 0x42>;
+				interrupts = <9 IRQ_TYPE_LEVEL_HIGH>;
+				kcs_chan = <3>;
+				status = "disabled";
+			};
+		};
+
+		peci: peci-controller@b8000200 {
+			compatible = "nuvoton,wpcm450-peci";
+			reg = <0xb8000200 0x100>;
+			interrupts = <6 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&clk WPCM450_CLK_PECI>;
+			cmd-timeout-ms = <1000>;
+			status = "okay";
+		};
+
+		i2c0: i2c@b8006000 {
+			compatible = "nuvoton,wpcm450-i2c";
+			reg = <0xb8006000 0x100>;
+			interrupts = <26 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&clk WPCM450_CLK_SMB0>;
+			resets = <&clk WPCM450_RESET_SMB0>;
+			pinctrl-names = "default";
+			pinctrl-0 = <&smb0_pins>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
+		i2c1: i2c@b8006100 {
+			compatible = "nuvoton,wpcm450-i2c";
+			reg = <0xb8006100 0x100>;
+			interrupts = <26 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&clk WPCM450_CLK_SMB1>;
+			resets = <&clk WPCM450_RESET_SMB1>;
+			pinctrl-names = "default";
+			pinctrl-0 = <&smb1_pins>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
+		i2c2: i2c@b8006200 {
+			compatible = "nuvoton,wpcm450-i2c";
+			reg = <0xb8006200 0x100>;
+			interrupts = <26 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&clk WPCM450_CLK_SMB2>;
+			resets = <&clk WPCM450_RESET_SMB2>;
+			pinctrl-names = "default";
+			pinctrl-0 = <&smb2_pins>;
+			clock-frequency = <100000>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "okay";
+
+			hwmon@2c {
+				compatible = "nuvoton,nct6776";
+				reg = <0x2c>;
+				nuvoton,fan-mask = <0x1f>;
+				nuvoton,pwm-mask = <0x07>;
+				nuvoton,allow-write;
+			};
+
+			hwmon@2d {
+				compatible = "nuvoton,nct6776";
+				reg = <0x2d>;
+				nuvoton,fan-mask = <0x1f>;
+				nuvoton,pwm-mask = <0x07>;
+				nuvoton,allow-write;
+			};
+		};
+
+		i2c3: i2c@b8006300 {
+			compatible = "nuvoton,wpcm450-i2c";
+			reg = <0xb8006300 0x100>;
+			interrupts = <23 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&clk WPCM450_CLK_SMB3>;
+			resets = <&clk WPCM450_RESET_SMB3>;
+			pinctrl-names = "default";
+			pinctrl-0 = <&smb3_pins>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
+		i2c4: i2c@b8006400 {
+			compatible = "nuvoton,wpcm450-i2c";
+			reg = <0xb8006400 0x100>;
+			interrupts = <27 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&clk WPCM450_CLK_SMB4>;
+			resets = <&clk WPCM450_RESET_SMB4>;
+			pinctrl-names = "default";
+			pinctrl-0 = <&smb4_pins>;
+			clock-frequency = <100000>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "okay";
+		};
+
+		i2c5: i2c@b8006500 {
+			compatible = "nuvoton,wpcm450-i2c";
+			reg = <0xb8006500 0x100>;
+			interrupts = <29 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&clk WPCM450_CLK_SMB5>;
+			resets = <&clk WPCM450_RESET_SMB5>;
+			pinctrl-names = "default";
+			pinctrl-0 = <&smb5_pins>;
+			clock-frequency = <100000>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "okay";
+		};
+
+		udc0: usb@b0005000 {
+			compatible = "nuvoton,wpcm450-udc";
+			reg = <0xb0005000 0x1000>;
+			interrupts = <20 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&clk WPCM450_CLK_USB0>;
+			resets = <&clk WPCM450_RESET_USB0>;
+			phys = <&usb_phy0>;
+			dr_mode = "peripheral";
+			status = "okay";
+		};
+
+		udc1: usb@b0006000 {
+			compatible = "nuvoton,wpcm450-udc";
+			reg = <0xb0006000 0x1000>;
+			interrupts = <21 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&clk WPCM450_CLK_USB1>;
+			resets = <&clk WPCM450_RESET_USB1>;
+			phys = <&usb_phy1>;
+			dr_mode = "peripheral";
+			status = "disabled";
+		};
+
+		vcd: video@b0018000 {
+			compatible = "nuvoton,wpcm450-vcd";
+			reg = <0xb0018000 0x1000>,
+			      <0xb0010000 0x8000>,
+			      <0xb8000300 0x100>;
+			interrupts = <22 IRQ_TYPE_LEVEL_HIGH>;
+			status = "okay";
+		};
+
+		adc: adc@b8009000 {
+			compatible = "nuvoton,wpcm450-adc";
+			reg = <0xb8009000 0x100>;
+			interrupts = <31 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&clk WPCM450_CLK_ADC>;
+			resets = <&clk WPCM450_RESET_ADC>;
+			status = "okay";
+		};
+	};
+};
+
+&fiu {
+	status = "okay";
+
+	flash@0 {
+		reg = <0>;
+		compatible = "jedec,spi-nor";
+
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			bootloader@0 {
+				label = "bootloader";
+				reg = <0x000000 0x040000>;
+				read-only;
+			};
+
+			nvram@40000 {
+				label = "nvram";
+				reg = <0x040000 0x140000>;
+			};
+
+			firmware@180000 {
+				label = "firmware";
+				reg = <0x180000 0xa80000>;
+			};
+
+			data@c00000 {
+				label = "data";
+				reg = <0xc00000 0x400000>;
+			};
+		};
+	};
+
+	/* Host 8 MiB BIOS SPI flash on FIU CS3 (gated by gpio4.0 active-LOW) */
+	flash@3 {
+		reg = <3>;
+		compatible = "jedec,spi-nor";
+		label = "host-bios";
+	};
+};
+
+&pinctrl {
+	key_pins: mux-keys {
+		groups = "gspi", "sspi";
+		function = "gpio";
+	};
+
+	led_pins: mux-leds {
+		groups = "hg3", "hg0", "pwm4";
+		function = "gpio";
+	};
+};
+
+&ethernet0 {
+	status = "okay";
+	phy-mode = "rmii";
+	phy-handle = <&phy>;
+	local-mac-address = [0c c4 7a 47 49 d2];
+};
+
+&mdio0 {
+	phy: phy@5 {
+		compatible = "ethernet-phy-ieee802.3-c22";
+		reg = <5>;
+	};
+};
+
+&ethernet1 {
+	status = "okay";
+	use-ncsi;
+};
+
+&gpio0 {
+	gpio-line-names =
+		"", "host-reset-control-n", "", "", "", "", "", "",
+		"", "", "", "power-chassis-good", "power-chassis-control-n", "host-reset-in", "uid-button", "";
+};
+
+&gpio1 {
+	gpio-line-names =
+		"", "", "", "", "led-heartbeat", "", "host-nmi-n", "led-uid",
+		"", "", "", "", "", "", "", "";
+};
+
+&gpio4 {
+	gpio-line-names =
+		"bios-spi-mux-bmc-en-n", "", "", "", "", "", "", "",
+		"", "", "", "", "", "", "", "";
+};
+
+&gpio5 {
+	gpio-line-names =
+		"", "hwm-i2c-ready", "", "led-overheat", "", "", "", "",
+		"", "", "", "", "", "", "", "";
+};
+
+&serial0 { status = "okay"; }; /* Debug UART */
+&serial1 { status = "okay"; }; /* Host SOL (x86 COM3) */

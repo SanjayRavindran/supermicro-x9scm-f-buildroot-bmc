@@ -1,0 +1,34 @@
+#!/bin/sh
+set -e
+
+PATH="/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+export PATH
+
+PID_FILE="/var/run/postcode.pid"
+
+case "${1:-start}" in
+  start)
+    printf "Enabling LPC Port 0x80 POST snooping... "
+    if bmc-postcode enable >/dev/null 2>&1; then
+      (
+        while true; do
+          out=$(bmc-postcode read 2>/dev/null || true)
+          [ -n "$out" ] && printf '%s\n' "$out" >> /var/log/postcodes.log
+          sleep 3
+        done
+      ) >/dev/null 2>&1 &
+      echo "$!" > "$PID_FILE"
+      echo "OK"
+    else
+      echo "skipped"
+    fi
+    ;;
+  stop)
+    [ -f "$PID_FILE" ] && kill "$(cat "$PID_FILE")" 2>/dev/null || true
+    rm -f "$PID_FILE"
+    ;;
+  restart)
+    "$0" stop
+    "$0" start
+    ;;
+esac

@@ -1,0 +1,117 @@
+From 3f7abe8e49d8b49c1a3a83fba51140a5e97dc151 Mon Sep 17 00:00:00 2001
+From: new-bmc <x9scm-f@local>
+Date: Tue, 15 Dec 2026 12:59:27 +0000
+Subject: [PATCH] hwmon: (nct6775-i2c) allow DT fan/pwm masks and write opt-in
+
+--- a/drivers/hwmon/nct6775-i2c.c	2026-12-16 02:52:46.563025584 +0000
++++ b/drivers/hwmon/nct6775-i2c.c	2026-12-16 02:52:46.585439651 +0000
+@@ -35,20 +35,26 @@
+ 
+ 	if (bank != data->bank) {
+ 		ret = i2c_smbus_write_byte_data(client, NCT6775_REG_BANK, bank);
+-		if (ret)
++		if (ret) {
++			data->bank = 0xff;
+ 			return ret;
++		}
+ 		data->bank = bank;
+ 	}
+ 
+ 	ret = i2c_smbus_read_byte_data(client, reg & 0xff);
+-	if (ret < 0)
++	if (ret < 0) {
++		data->bank = 0xff;
+ 		return ret;
++	}
+ 	tmp = ret;
+ 
+ 	if (nct6775_reg_is_word_sized(data, reg)) {
+ 		ret = i2c_smbus_read_byte_data(client, (reg & 0xff) + 1);
+-		if (ret < 0)
++		if (ret < 0) {
++			data->bank = 0xff;
+ 			return ret;
++		}
+ 		tmp = (tmp << 8) | ret;
+ 	}
+ 
+@@ -62,16 +68,41 @@
+  */
+ static int nct6775_i2c_write(void *ctx, unsigned int reg, unsigned int value)
+ {
++	int ret;
++	u8 bank = reg >> 8;
+ 	struct nct6775_data *data = ctx;
+ 	struct i2c_client *client = data->driver_data;
+ 
+-	dev_dbg(&client->dev, "skipping attempted write: %02x -> %03x\n", value, reg);
++	if (data->read_only) {
++		dev_dbg(&client->dev, "skipping attempted write: %02x -> %03x\n",
++			value, reg);
++		return 0;
++	}
+ 
+-	/*
+-	 * This is a lie, but writing anything but the bank-select register is
+-	 * something this driver shouldn't be doing.
+-	 */
+-	return 0;
++	if (bank != data->bank) {
++		ret = i2c_smbus_write_byte_data(client, NCT6775_REG_BANK, bank);
++		if (ret) {
++			data->bank = 0xff;
++			return ret;
++		}
++		data->bank = bank;
++	}
++
++	if (nct6775_reg_is_word_sized(data, reg)) {
++		ret = i2c_smbus_write_byte_data(client, reg & 0xff, (value >> 8) & 0xff);
++		if (ret) {
++			data->bank = 0xff;
++			return ret;
++		}
++		ret = i2c_smbus_write_byte_data(client, (reg & 0xff) + 1, value & 0xff);
++	} else {
++		ret = i2c_smbus_write_byte_data(client, reg & 0xff, value & 0xff);
++	}
++
++	if (ret)
++		data->bank = 0xff;
++
++	return ret;
+ }
+ 
+ static const struct of_device_id __maybe_unused nct6775_i2c_of_match[] = {
+@@ -112,7 +143,7 @@
+ 
+ static int nct6775_i2c_probe_init(struct nct6775_data *data)
+ {
+-	u32 tsi_channel_mask;
++	u32 tsi_channel_mask, mask;
+ 	struct i2c_client *client = data->driver_data;
+ 
+ 	/*
+@@ -130,6 +161,13 @@
+ 	data->has_fan_min = 0x03;
+ 	data->has_pwm = 0x03;
+ 
++	if (!of_property_read_u32(client->dev.of_node, "nuvoton,fan-mask", &mask)) {
++		data->has_fan = mask;
++		data->has_fan_min = mask;
++	}
++	if (!of_property_read_u32(client->dev.of_node, "nuvoton,pwm-mask", &mask))
++		data->has_pwm = mask;
++
+ 	/*
+ 	 * Because on a BMC this driver may be bound very shortly after power
+ 	 * is first applied to the device, the automatic TSI channel detection
+@@ -162,7 +200,7 @@
+ 		return -ENOMEM;
+ 
+ 	data->kind = (enum kinds)(uintptr_t)i2c_get_match_data(client);
+-	data->read_only = true;
++	data->read_only = !of_property_read_bool(dev->of_node, "nuvoton,allow-write");
+ 	data->driver_data = client;
+ 	data->driver_init = nct6775_i2c_probe_init;
+ 

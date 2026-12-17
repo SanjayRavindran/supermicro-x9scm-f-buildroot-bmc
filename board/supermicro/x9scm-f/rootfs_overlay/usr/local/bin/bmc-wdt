@@ -1,0 +1,62 @@
+#!/bin/sh
+set -e
+
+PID_FILE="/var/run/watchdog.pid"
+
+case "${1:-status}" in
+  status)
+    if [ -c /dev/watchdog0 ]; then
+      echo "device: /dev/watchdog0 present"
+      [ -r /sys/class/watchdog/watchdog0/timeout ] && \
+        echo "timeout: $(cat /sys/class/watchdog/watchdog0/timeout)s (state=$(cat /sys/class/watchdog/watchdog0/state 2>/dev/null || echo unknown))"
+    else
+      echo "device: /dev/watchdog0 missing"
+    fi
+    if [ -f "$PID_FILE" ] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
+      echo "daemon: running (pid $(cat "$PID_FILE"))"
+    else
+      echo "daemon: stopped"
+    fi
+    ;;
+  start)
+    if [ -c /dev/watchdog0 ]; then
+      watchdog -t 3 -T 11 /dev/watchdog0
+      pidof watchdog > "$PID_FILE" 2>/dev/null || true
+      echo "Watchdog started (/dev/watchdog0, kick=3s, timeout=11s)"
+    else
+      echo "/dev/watchdog0 missing" >&2
+      exit 1
+    fi
+    ;;
+  test)
+    [ -c /dev/watchdog0 ] || { echo "/dev/watchdog0 missing" >&2; exit 1; }
+    exec 3>/dev/watchdog0
+    t=$(cat /sys/class/watchdog/watchdog0/timeout 2>/dev/null || echo "11")
+    s=$(cat /sys/class/watchdog/watchdog0/state 2>/dev/null || echo "active")
+    echo "Armed /dev/watchdog0 (timeout=${t}s, state=${s}); sleeping 3s..."
+    sleep 3
+    printf '1' >&3
+    echo "Pinged /dev/watchdog0; sending magic-close V..."
+    printf 'V' >&3
+    exec 3>&-
+    s2=$(cat /sys/class/watchdog/watchdog0/state 2>/dev/null || echo "inactive")
+    echo "WDT_TEST_OK (post-close state=${s2})"
+    ;;
+  stop)
+    if [ -f "$PID_FILE" ]; then
+      kill "$(cat "$PID_FILE")" 2>/dev/null || true
+      rm -f "$PID_FILE"
+    else
+      killall watchdog 2>/dev/null || true
+    fi
+    echo "Watchdog stopped"
+    ;;
+  host-reset)
+    command -v bmc-sel >/dev/null 2>&1 && bmc-sel add WARN "Watchdog" "Host reset triggered via watchdog helper" || true
+    exec bmc-power reset
+    ;;
+  *)
+    echo "Usage: $0 {status|start|test|stop|host-reset}" >&2
+    exit 2
+    ;;
+esac

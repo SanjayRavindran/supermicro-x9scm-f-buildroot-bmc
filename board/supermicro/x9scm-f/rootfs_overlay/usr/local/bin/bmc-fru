@@ -1,0 +1,31 @@
+#!/bin/sh
+set -e
+
+FRU_BIN="/nv/fru.bin"
+[ -d /nv ] && [ -w /nv ] || FRU_BIN="/var/lib/new-bmc/fru.bin"
+
+case "${1:-read}" in
+  read)
+    [ -f "$FRU_BIN" ] || { echo "No FRU binary stored at $FRU_BIN (use: $0 import <file>)" >&2; exit 1; }
+    if command -v ipmitool >/dev/null 2>&1; then
+      ipmitool -F "$FRU_BIN" fru print 2>/dev/null || hexdump -C "$FRU_BIN"
+    else
+      hexdump -C "$FRU_BIN"
+    fi
+    ;;
+  dump)
+    [ -f "$FRU_BIN" ] || { echo "No FRU binary stored at $FRU_BIN" >&2; exit 1; }
+    hexdump -C "$FRU_BIN"
+    ;;
+  import)
+    src="${2:-}"
+    [ -f "$src" ] || { echo "FRU image not found: $src" >&2; exit 1; }
+    mkdir -p "$(dirname "$FRU_BIN")"
+    cp "$src" "$FRU_BIN"
+    echo "Imported FRU image -> $FRU_BIN ($(wc -c < "$FRU_BIN") bytes)"
+    ;;
+  *)
+    echo "Usage: $0 {read|dump|import <fru.bin>}" >&2
+    exit 2
+    ;;
+esac

@@ -1,0 +1,45 @@
+#!/bin/sh
+set -e
+
+line=$(gpiofind "bios-spi-mux-bmc-en-n" 2>/dev/null || true)
+[ -n "$line" ] || { echo "GPIO line bios-spi-mux-bmc-en-n (gpio4.0) not found" >&2; exit 1; }
+
+case "${1:-status}" in
+  bmc)
+    # Route pin 34 to SCS3# (clear MFSEL1 bit 5) and drive gpio4.0 LOW
+    if command -v devmem >/dev/null 2>&1; then
+      mf1=$(devmem 0xb000000c 32 2>/dev/null || echo "")
+      if [ -n "$mf1" ]; then
+        devmem 0xb000000c 32 $(printf "0x%08x" $(( mf1 & ~0x20 )))
+      fi
+    fi
+    gpioset $line=0
+    echo "Host BIOS SPI mux -> BMC"
+    ;;
+  host)
+    # Drive gpio4.0 HIGH and restore pin 34 to GPIO2.2 (set MFSEL1 bit 5)
+    gpioset $line=1
+    if command -v devmem >/dev/null 2>&1; then
+      mf1=$(devmem 0xb000000c 32 2>/dev/null || echo "")
+      if [ -n "$mf1" ]; then
+        devmem 0xb000000c 32 $(printf "0x%08x" $(( mf1 | 0x20 )))
+      fi
+    fi
+    echo "Host BIOS SPI mux -> HOST"
+    ;;
+  status)
+    if command -v devmem >/dev/null 2>&1; then
+      inreg=$(devmem 0xb8003074 32 2>/dev/null || echo "")
+      if [ -n "$inreg" ]; then
+        [ $((inreg & 1)) -eq 0 ] && echo "bmc" || echo "host"
+        exit 0
+      fi
+    fi
+    val=$(gpioget $line)
+    [ "$val" = "0" ] && echo "bmc" || echo "host"
+    ;;
+  *)
+    echo "Usage: $0 {bmc|host|status}" >&2
+    exit 2
+    ;;
+esac

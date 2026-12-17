@@ -1,0 +1,121 @@
+#!/bin/sh
+set -e
+
+NET_CONF="/nv/net.conf"
+[ -d /nv ] && [ -w /nv ] || NET_CONF="/var/lib/new-bmc/net.conf"
+
+load_conf() {
+  MODE="dedicated"
+  VLAN="off"
+  if [ -f "$NET_CONF" ]; then
+    . "$NET_CONF"
+  fi
+}
+
+save_conf() {
+  mkdir -p "$(dirname "$NET_CONF")"
+  cat > "$NET_CONF" <<EOF
+MODE=$MODE
+VLAN=$VLAN
+EOF
+}
+
+ifup_iface() {
+  iface="$1"
+  ip link set "$iface" up
+  if [ "$VLAN" != "off" ] && [ -n "$VLAN" ]; then
+    vdev="${iface}.${VLAN}"
+    ip link show "$vdev" >/dev/null 2>&1 || ip link add link "$iface" name "$vdev" type vlan id "$VLAN"
+    ip link set "$vdev" up
+    target="$vdev"
+  else
+    target="$iface"
+  fi
+  killall udhcpc 2>/dev/null || true
+  udhcpc -b -i "$target" -p "/var/run/udhcpc.${target}.pid" >/dev/null 2>&1 || true
+}
+
+apply_net() {
+  load_conf
+  # Tear down any old bond0 if switching away
+  if [ "$MODE" != "failover" ] && ip link show bond0 >/dev/null 2>&1; then
+    ip link set bond0 down 2>/dev/null || true
+    ip link delete bond0 type bond 2>/dev/null || true
+  fi
+
+  case "$MODE" in
+    dedicated)
+      ip link show eth1 >/dev/null 2>&1 && ip link set eth1 down 2>/dev/null || true
+      ip link show eth0 >/dev/null 2>&1 && ifup_iface eth0 || true
+      ;;
+    shared)
+      ip link show eth0 >/dev/null 2>&1 && ip link set eth0 down 2>/dev/null || true
+      ip link show eth1 >/dev/null 2>&1 && ifup_iface eth1 || true
+      ;;
+    failover)
+      if ! ip link show eth1 >/dev/null 2>&1; then
+        echo "eth1 (NC-SI) missing; falling back to dedicated eth0" >&2
+        ip link show eth0 >/dev/null 2>&1 && ifup_iface eth0 || true
+        return 0
+      fi
+      ip link set eth0 down 2>/dev/null || true
+      ip link set eth1 down 2>/dev/null || true
+      ip link show bond0 >/dev/null 2>&1 || ip link add bond0 type bond mode active-backup miimon 100
+      ip link set eth0 master bond0 2>/dev/null || true
+      ip link set eth1 master bond0 2>/dev/null || true
+      ip link set eth0 up
+      ip link set eth1 up
+      ifup_iface bond0
+      ;;
+    *)
+      echo "Unknown network mode: $MODE" >&2
+      exit 1
+      ;;
+  esac
+}
+
+cmd="${1:-status}"
+shift 1 2>/dev/null || true
+
+case "$cmd" in
+  status)
+    load_conf
+    echo "Configured mode: $MODE (VLAN: $VLAN)"
+    ip -brief addr show 2>/dev/null || ifconfig -a
+    if command -v lldpcli >/dev/null 2>&1; then
+      echo "--- LLDP neighbors ---"
+      lldpcli show neighbors summary 2>/dev/null || true
+    fi
+    ;;
+  mode)
+    m="${1:-}"
+    case "$m" in
+      dedicated|shared|failover)
+        load_conf
+        MODE="$m"
+        save_conf
+        apply_net
+        echo "Network mode applied: $MODE"
+        ;;
+      *)
+        echo "Usage: $0 mode {dedicated|shared|failover}" >&2
+        exit 2
+        ;;
+    esac
+    ;;
+  vlan)
+    v="${1:-off}"
+    load_conf
+    VLAN="$v"
+    save_conf
+    apply_net
+    echo "VLAN setting applied: $VLAN"
+    ;;
+  apply)
+    apply_net
+    ;;
+  *)
+    echo "Usage: $0 {status|mode <dedicated|shared|failover>|vlan <id|off>|apply}" >&2
+    exit 2
+    ;;
+esac

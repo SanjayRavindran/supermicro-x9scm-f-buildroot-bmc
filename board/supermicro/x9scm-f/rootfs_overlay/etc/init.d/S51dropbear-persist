@@ -1,0 +1,24 @@
+#!/bin/sh
+
+DATA_MOUNT="/var/lib/new-bmc"
+
+sync_keys() {
+  if grep -q " $DATA_MOUNT " /proc/mounts && [ -d /etc/dropbear ]; then
+    mkdir -p "$DATA_MOUNT/dropbear"
+    chmod 700 "$DATA_MOUNT/dropbear" 2>/dev/null || true
+    for k in /etc/dropbear/dropbear_*_host_key; do
+      [ -f "$k" ] || continue
+      bn=$(basename "$k")
+      if [ ! -e "$DATA_MOUNT/dropbear/$bn" ]; then
+        cp -a "$k" "$DATA_MOUNT/dropbear/$bn" 2>/dev/null || true
+      fi
+    done
+    sync
+  fi
+}
+
+case "${1:-start}" in
+  start|stop)
+    sync_keys
+    ;;
+esac

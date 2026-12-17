@@ -1,0 +1,36 @@
+#!/bin/sh
+set -e
+
+PID_FILE="/var/run/ntpd.pid"
+NTP_CONF="/nv/ntp.conf"
+[ -f "$NTP_CONF" ] || NTP_CONF="/etc/ntp.conf"
+
+case "${1:-start}" in
+  start)
+    printf "Starting NTP client... "
+    if ! command -v ntpd >/dev/null 2>&1; then
+      echo "skipped (ntpd missing)"
+      exit 0
+    fi
+    servers=""
+    if [ -f "$NTP_CONF" ]; then
+      servers=$(awk '/^server /{print $2}' "$NTP_CONF" 2>/dev/null)
+    fi
+    [ -n "$servers" ] || servers="pool.ntp.org"
+    args=""
+    for s in $servers; do
+      args="$args -p $s"
+    done
+    ntpd -S /bin/true $args
+    pidof ntpd > "$PID_FILE" 2>/dev/null || true
+    echo "OK ($servers)"
+    ;;
+  stop)
+    [ -f "$PID_FILE" ] && kill "$(cat "$PID_FILE")" 2>/dev/null || true
+    rm -f "$PID_FILE"
+    ;;
+  restart)
+    "$0" stop
+    "$0" start
+    ;;
+esac

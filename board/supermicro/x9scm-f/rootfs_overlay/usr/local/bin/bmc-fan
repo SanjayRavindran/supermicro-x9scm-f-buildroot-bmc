@@ -1,0 +1,266 @@
+#!/bin/sh
+set -e
+
+MODE_FILE="/var/lib/new-bmc/fan.mode"
+
+THERM_STATE_FILE="/tmp/.bmc_fan_therm_state"
+FAN_STATE_FILE="/tmp/.bmc_fan_rpm_state"
+SENSORS_INIT_STAMP="/tmp/.bmc_sensors_inited"
+PECI_RESCAN_STAMP="/tmp/.bmc_peci_rescanned"
+
+ensure_temp_types() {
+  hwmon="$1"
+  if [ -w "$hwmon/temp2_type" ]; then
+    cur_type=$(cat "$hwmon/temp2_type" 2>/dev/null || echo "")
+    if [ "$cur_type" != "4" ]; then
+      echo 4 > "$hwmon/temp2_type" 2>/dev/null || true
+    fi
+  fi
+  if [ ! -f "$SENSORS_INIT_STAMP" ] && command -v sensors >/dev/null 2>&1; then
+    sensors -s >/dev/null 2>&1 || true
+    touch "$SENSORS_INIT_STAMP"
+  fi
+  for f in "$hwmon"/fan[1-5]_input; do
+    [ -f "$f" ] || continue
+    rpm=$(cat "$f" 2>/dev/null || echo 0)
+    minf="${f%_input}_min"
+    if [ "$rpm" -eq 0 ] 2>/dev/null && [ -w "$minf" ]; then
+      cur_min=$(cat "$minf" 2>/dev/null || echo 0)
+      if [ "$cur_min" -ne 0 ] 2>/dev/null; then
+        echo 0 > "$minf" 2>/dev/null || true
+      fi
+    fi
+  done
+}
+
+find_nct_hwmon() {
+  for d in /sys/class/hwmon/hwmon*; do
+    [ -f "$d/name" ] || continue
+    case "$(cat "$d/name")" in
+      nct677*)
+        ensure_temp_types "$d"
+        echo "$d"
+        return 0
+        ;;
+    esac
+  done
+  if hwm_is_ready && [ -w /sys/bus/i2c/drivers/nct6775-i2c/bind ]; then
+    for dev in 2-002c 2-002d; do
+      [ -e "/sys/bus/i2c/devices/$dev" ] || continue
+      if [ ! -e "/sys/bus/i2c/drivers/nct6775-i2c/$dev" ]; then
+        printf '%s' "$dev" > /sys/bus/i2c/drivers/nct6775-i2c/bind 2>/dev/null || true
+        usleep 200000 2>/dev/null || sleep 1
+      fi
+      for d in /sys/class/hwmon/hwmon*; do
+        [ -f "$d/name" ] || continue
+        case "$(cat "$d/name")" in
+          nct677*)
+            ensure_temp_types "$d"
+            echo "$d"
+            return 0
+            ;;
+        esac
+      done
+    done
+  fi
+  return 1
+}
+
+hwm_is_ready() {
+  if command -v devmem >/dev/null 2>&1; then
+    g0=$(devmem 0xb8003020 32 2>/dev/null || echo "")
+    if [ -n "$g0" ]; then
+      [ $(((g0 >> 11) & 1)) -eq 1 ] && return 0 || return 1
+    fi
+  fi
+  line=$(gpiofind "power-chassis-good" 2>/dev/null || true)
+  if [ -n "$line" ]; then
+    val=$(gpioget $line 2>/dev/null || echo "0")
+    [ "$val" = "1" ] && return 0 || return 1
+  fi
+  return 0
+}
+
+set_overheat_led() {
+  state="$1"
+  led="/sys/class/leds/overheat"
+  [ -d "$led" ] || return 0
+  case "$state" in
+    off)
+      echo none > "$led/trigger" 2>/dev/null || true
+      echo 0 > "$led/brightness" 2>/dev/null || true
+      ;;
+    on)
+      echo none > "$led/trigger" 2>/dev/null || true
+      echo 1 > "$led/brightness" 2>/dev/null || true
+      ;;
+    blink1hz)
+      echo timer > "$led/trigger" 2>/dev/null || true
+      echo 500 > "$led/delay_on" 2>/dev/null || true
+      echo 500 > "$led/delay_off" 2>/dev/null || true
+      ;;
+  esac
+}
+
+apply_pwm_all() {
+  hwmon="$1"
+  val="$2"
+  for p in "$hwmon"/pwm[1-3]; do
+    [ -e "$p" ] || continue
+    en="${p}_enable"
+    [ -w "$en" ] && echo 1 > "$en" 2>/dev/null || true
+    [ -w "$p" ] && echo "$val" > "$p" 2>/dev/null || true
+  done
+}
+
+check_health_once() {
+  if ! hwm_is_ready; then
+    if [ -w /sys/bus/i2c/drivers/nct6775-i2c/unbind ]; then
+      for dev in 2-002c 2-002d; do
+        [ -e "/sys/bus/i2c/drivers/nct6775-i2c/$dev" ] && \
+          printf '%s' "$dev" > /sys/bus/i2c/drivers/nct6775-i2c/unbind 2>/dev/null || true
+      done
+    fi
+    rm -f "$THERM_STATE_FILE" "$FAN_STATE_FILE" "$SENSORS_INIT_STAMP" "$PECI_RESCAN_STAMP"
+    set_overheat_led off
+    return 0
+  fi
+  if [ ! -f "$PECI_RESCAN_STAMP" ] && [ -w /sys/bus/peci/rescan ]; then
+    echo 1 > /sys/bus/peci/rescan 2>/dev/null || true
+    touch "$PECI_RESCAN_STAMP"
+  fi
+  hwmon=$(find_nct_hwmon || true)
+  [ -n "$hwmon" ] || return 0
+
+  overheat=0
+  fanfail=0
+  any_fan_ok=0
+  fan_count=0
+  for t in "$hwmon"/temp[1-3]_input; do
+    [ -f "$t" ] || continue
+    mc=$(cat "$t" 2>/dev/null || echo 0)
+    # 80000 mC = 80 C UNC threshold from SDRBlock; >=115000 mC indicates unpopulated/open sensor
+    if [ "$mc" -ge 80000 ] 2>/dev/null && [ "$mc" -lt 115000 ] 2>/dev/null; then
+      overheat=1
+    fi
+  done
+  if [ -f "$hwmon/temp7_input" ]; then
+    mc=$(cat "$hwmon/temp7_input" 2>/dev/null || echo 0)
+    if [ "$mc" -ge 85000 ] 2>/dev/null && [ "$mc" -lt 115000 ] 2>/dev/null; then
+      overheat=1
+    fi
+  fi
+  for f in "$hwmon"/fan[1-5]_input; do
+    [ -f "$f" ] || continue
+    fan_count=$((fan_count + 1))
+    rpm=$(cat "$f" 2>/dev/null || echo 0)
+    minf="${f%_input}_min"
+    minrpm=0
+    [ -f "$minf" ] && minrpm=$(cat "$minf" 2>/dev/null || echo 0)
+    if [ "$rpm" -gt 0 ] 2>/dev/null; then
+      any_fan_ok=1
+      if [ "$minrpm" -gt 0 ] 2>/dev/null && [ "$rpm" -lt "$minrpm" ] 2>/dev/null; then
+        fanfail=1
+      fi
+    fi
+  done
+  if [ "$fan_count" -gt 0 ] && [ "$any_fan_ok" -eq 0 ]; then
+    fanfail=1
+  fi
+
+  prev_therm=$(cat "$THERM_STATE_FILE" 2>/dev/null || echo "0")
+  prev_fan=$(cat "$FAN_STATE_FILE" 2>/dev/null || echo "0")
+
+  if [ "$overheat" = "1" ]; then
+    set_overheat_led on
+    if [ "$prev_therm" != "1" ]; then
+      command -v bmc-sel >/dev/null 2>&1 && bmc-sel add CRIT "Thermal" "Overheat >= 80C detected" || true
+      echo "1" > "$THERM_STATE_FILE"
+    fi
+  else
+    if [ "$prev_therm" = "1" ]; then
+      command -v bmc-sel >/dev/null 2>&1 && bmc-sel add INFO "Thermal" "Temperature returned to normal" || true
+    fi
+    echo "0" > "$THERM_STATE_FILE"
+    if [ "$fanfail" = "1" ]; then
+      set_overheat_led blink1hz
+      if [ "$prev_fan" != "1" ]; then
+        command -v bmc-sel >/dev/null 2>&1 && bmc-sel add WARN "Fan" "Fan speed below minimum threshold" || true
+        echo "1" > "$FAN_STATE_FILE"
+      fi
+    else
+      if [ "$prev_fan" = "1" ]; then
+        command -v bmc-sel >/dev/null 2>&1 && bmc-sel add INFO "Fan" "Fan speed returned to normal" || true
+      fi
+      echo "0" > "$FAN_STATE_FILE"
+      set_overheat_led off
+    fi
+  fi
+}
+
+cmd="${1:-status}"
+shift 1 2>/dev/null || true
+
+case "$cmd" in
+  status)
+    hwmon=$(find_nct_hwmon || true)
+    echo "Mode: $(cat "$MODE_FILE" 2>/dev/null || echo "standard")"
+    hwm_is_ready && echo "HWM I2C Ready (power-good): yes" || echo "HWM I2C Ready (power-good): no"
+    if [ -n "$hwmon" ]; then
+      echo "Sysfs: $hwmon ($(cat "$hwmon/name"))"
+      for f in "$hwmon"/fan*_input "$hwmon"/pwm[1-3] "$hwmon"/temp*_input; do
+        [ -f "$f" ] && printf "  %-16s %s\n" "$(basename "$f")" "$(cat "$f")"
+      done
+    else
+      echo "nct6776 hwmon not present"
+    fi
+    ;;
+  mode)
+    m="${1:-}"
+    case "$m" in
+      standard) pwm=128 ;;
+      full)     pwm=255 ;;
+      optimal)  pwm=85 ;;
+      heavyio)  pwm=192 ;;
+      *) echo "Usage: $0 mode {standard|full|optimal|heavyio}" >&2; exit 2 ;;
+    esac
+    mkdir -p "$(dirname "$MODE_FILE")"
+    echo "$m" > "$MODE_FILE"
+    hwmon=$(find_nct_hwmon || true)
+    if [ -n "$hwmon" ] && hwm_is_ready; then
+      apply_pwm_all "$hwmon" "$pwm"
+    fi
+    echo "Fan mode set to $m (PWM=$pwm)"
+    ;;
+  set)
+    idx="${1:-}"
+    val="${2:-}"
+    [ -n "$idx" ] && [ -n "$val" ] || { echo "Usage: $0 set <pwm_num> <0-255>" >&2; exit 2; }
+    [ "$val" -ge 0 ] && [ "$val" -le 255 ] 2>/dev/null || { echo "PWM must be 0..255" >&2; exit 2; }
+    hwmon=$(find_nct_hwmon || true)
+    [ -n "$hwmon" ] || { echo "nct6776 hwmon not found" >&2; exit 1; }
+    p="$hwmon/pwm${idx}"
+    [ -e "$p" ] || { echo "PWM node not found: $p" >&2; exit 1; }
+    [ -w "${p}_enable" ] && echo 1 > "${p}_enable" 2>/dev/null || true
+    echo "$val" > "$p"
+    echo "Set pwm${idx}=$val"
+    ;;
+  apply)
+    m=$(cat "$MODE_FILE" 2>/dev/null || echo "standard")
+    exec "$0" mode "$m"
+    ;;
+  check)
+    check_health_once
+    ;;
+  monitor)
+    "$0" apply >/dev/null 2>&1 || true
+    while true; do
+      check_health_once || true
+      sleep 5
+    done
+    ;;
+  *)
+    echo "Usage: $0 {status|mode <standard|full|optimal|heavyio>|set <pwm#> <0-255>|apply|check|monitor}" >&2
+    exit 2
+    ;;
+esac

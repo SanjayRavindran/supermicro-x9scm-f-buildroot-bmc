@@ -1,0 +1,113 @@
+#!/bin/sh
+set -e
+
+find_mtd_by_name() {
+  target="$1"
+  for m in /sys/class/mtd/mtd*; do
+    [ -f "$m/name" ] || continue
+    case "$m" in *ro) continue ;; esac
+    if [ "$(cat "$m/name")" = "$target" ]; then
+      echo "/dev/$(basename "$m")"
+      return 0
+    fi
+  done
+  return 1
+}
+
+flash_part() {
+  part="$1"
+  img="$2"
+  force="${3:-0}"
+  allow_on="${4:-0}"
+  if [ "$allow_on" != "1" ] && command -v bmc-power >/dev/null 2>&1; then
+    pwr=$(bmc-power status 2>/dev/null || echo "unknown")
+    if [ "$pwr" = "on" ]; then
+      echo "Refusing BMC flash write while host power is ON (power off host first to prevent C204 PCH SERR+ standby wedge, or pass --allow-host-on)" >&2
+      exit 1
+    fi
+  fi
+  [ -f "$img" ] || { echo "Image not found: $img" >&2; exit 1; }
+  [ "$force" = "1" ] || { echo "Refusing flash write to '$part' without --force" >&2; exit 2; }
+
+  dev=$(find_mtd_by_name "$part" || true)
+  [ -n "$dev" ] || { echo "MTD partition '$part' not found" >&2; exit 1; }
+  base=$(basename "$dev")
+  psize=$(cat "/sys/class/mtd/$base/size")
+  fsize=$(wc -c < "$img")
+  [ "$fsize" -gt 0 ] && [ "$fsize" -le "$psize" ] || {
+    echo "Image size $fsize exceeds partition '$part' size $psize" >&2
+    exit 1
+  }
+
+  h_src=$(sha256sum "$img" | awk '{print $1}')
+  flashcp -v "$img" "$dev"
+  h_mtd=$(head -c "$fsize" "$dev" | sha256sum | awk '{print $1}')
+  [ "$h_src" = "$h_mtd" ] || { echo "Post-flash verify FAILED ($h_src != $h_mtd)" >&2; exit 1; }
+  command -v bmc-sel >/dev/null 2>&1 && bmc-sel add INFO "BMC FW" "Flashed '$part' ($fsize B, $h_src)" || true
+  echo "Flashed and verified '$part' ($h_src)"
+}
+
+cmd="${1:-status}"
+shift 1 2>/dev/null || true
+
+case "$cmd" in
+  status)
+    [ -r /proc/mtd ] && cat /proc/mtd || echo "/proc/mtd unavailable"
+    ;;
+  backup-bmc)
+    out="${1:-}"
+    [ -n "$out" ] || { echo "Usage: $0 backup-bmc <out.bin>" >&2; exit 2; }
+    rm -f "$out"
+    if find_mtd_by_name "firmware" >/dev/null 2>&1; then
+      parts="bootloader nvram firmware data"
+    else
+      parts="bootloader nvram rootfs kernel spare"
+    fi
+    for part in $parts; do
+      dev=$(find_mtd_by_name "$part" || true)
+      if [ -n "$dev" ]; then
+        cat "$dev" >> "$out"
+      else
+        echo "Warning: partition '$part' missing; archive may be incomplete" >&2
+      fi
+    done
+    echo "Saved BMC flash dump -> $out ($(wc -c < "$out") bytes)"
+    sha256sum "$out"
+    ;;
+  flash-firmware)
+    img="${1:-}"
+    shift 1 2>/dev/null || true
+    force=0
+    allow_on=0
+    for arg in "$@"; do
+      case "$arg" in
+        --force) force=1 ;;
+        --allow-host-on) allow_on=1 ;;
+      esac
+    done
+    flash_part "firmware" "$img" "$force" "$allow_on"
+    ;;
+  flash-kernel)
+    img="${1:-}"
+    force=0
+    [ "${2:-}" = "--force" ] && force=1
+    flash_part "kernel" "$img" "$force"
+    ;;
+  flash-rootfs)
+    img="${1:-}"
+    force=0
+    [ "${2:-}" = "--force" ] && force=1
+    flash_part "rootfs" "$img" "$force"
+    ;;
+  flash-bootloader)
+    if [ "${2:-}" != "--allow-bootloader-danger" ]; then
+      echo "Refusing bootloader write without --allow-bootloader-danger (brick risk; external SPI clip recommended)" >&2
+      exit 2
+    fi
+    flash_part "bootloader" "${1:-}" 1
+    ;;
+  *)
+    echo "Usage: $0 {status|backup-bmc <out.bin>|flash-firmware <file> --force [--allow-host-on]|flash-kernel <file> --force|flash-rootfs <file> --force}" >&2
+    exit 2
+    ;;
+esac

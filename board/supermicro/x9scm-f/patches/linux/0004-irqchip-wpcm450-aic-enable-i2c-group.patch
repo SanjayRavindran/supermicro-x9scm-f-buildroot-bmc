@@ -1,0 +1,28 @@
+From 324f4d9d0a33a13a5ebc2347c6adee32015cc82f Mon Sep 17 00:00:00 2001
+From: new-bmc <x9scm-f@local>
+Date: Tue, 15 Dec 2026 13:11:10 +0000
+Subject: [PATCH] irqchip/wpcm450-aic: enable SMB0/1/2 group lines in AIC_GEN
+ for IRQ 26
+
+---
+ drivers/irqchip/irq-wpcm450-aic.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/drivers/irqchip/irq-wpcm450-aic.c b/drivers/irqchip/irq-wpcm450-aic.c
+index 91df62a64..866372caf 100644
+--- a/drivers/irqchip/irq-wpcm450-aic.c
++++ b/drivers/irqchip/irq-wpcm450-aic.c
+@@ -91,6 +91,10 @@ static void wpcm450_aic_unmask(struct irq_data *d)
+ 	unsigned int mask = BIT(d->hwirq);
+ 
+ 	/* Enable (unmask) the interrupt */
++	if (d->hwirq == 26)
++		writel(readl(aic->regs + AIC_GEN) | BIT(26) | BIT(27) | BIT(30),
++		       aic->regs + AIC_GEN);
++
+ 	writel(mask, aic->regs + AIC_MECR);
+ }
+ 
+-- 
+2.53.0
+

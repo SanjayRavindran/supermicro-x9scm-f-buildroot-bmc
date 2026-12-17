@@ -1,0 +1,578 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>buildroot-bmc HTML5 KVM — Supermicro X9SCM-F</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background: #090e1a; color: #e2e8f0; display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
+    header { display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem; padding: 0.5rem 0.85rem; background: #131c31; border-bottom: 1px solid #2b3a59; }
+    header a { color: #38bdf8; text-decoration: none; font-weight: 700; margin-right: 0.35rem; }
+    .pill { background: #0b1120; border: 1px solid #2b3a59; border-radius: 999px; padding: 0.18rem 0.55rem; font-size: 0.78rem; white-space: nowrap; }
+    .pill.on { background: #14532d; border-color: #166534; color: #86efac; font-weight: 700; }
+    button { border: 0; border-radius: 6px; padding: 0.32rem 0.6rem; font-weight: 600; cursor: pointer; background: #0284c7; color: #fff; font-size: 0.78rem; }
+    button:hover { filter: brightness(1.12); }
+    button.warn { background: #d97706; }
+    button.sec { background: #334155; }
+    main { flex: 1; display: flex; align-items: flex-start; justify-content: flex-start; overflow: auto; padding: 0.5rem; background: #020617; min-height: 0; }
+    canvas { background: #000; border: 2px solid #1e293b; border-radius: 4px; cursor: crosshair; outline: none; display: block; margin: auto; flex: 0 0 auto; }
+    canvas:focus { border-color: #38bdf8; }
+  </style>
+</head>
+<body>
+  <header>
+    <a href="/">&larr; BMC Portal</a>
+    <span class="pill" id="statusPill">Connecting...</span>
+    <span class="pill" id="glPill">-</span>
+    <span class="pill" id="resPill">-</span>
+    <span class="pill" id="fpsPill">0 fps</span>
+    <span class="pill" id="bwPill">0 KB/s</span>
+    <button class="warn" onclick="sendCAD()">Ctrl+Alt+Del</button>
+    <button class="sec" onclick="sendCtrlC()">Ctrl+C</button>
+    <button class="sec" onclick="rfbPulse(0xff0d)">Enter</button>
+    <button class="sec" onclick="rfbPulse(0xffff)">Del</button>
+    <button class="sec" onclick="rfbPulse(0xffbf)">F2</button>
+    <button class="sec" onclick="rfbPulse(0xffc8)">F11</button>
+    <button class="sec" onclick="rfbPulse(0xffc9)">F12</button>
+    <button class="sec" onclick="sendAltTab()">Alt+Tab</button>
+    <button class="sec" onclick="requestUpdate(false)">Refresh</button>
+    <button class="sec" id="scaleBtn" onclick="cycleScale()">Scale: Fit</button>
+    <button class="sec" onclick="stepZoom(-10)" title="Zoom out">-</button>
+    <input type="range" id="zoomSlider" min="50" max="200" step="5" value="100" style="width:82px;accent-color:#38bdf8" oninput="setCustomZoom(this.value)" title="Video Zoom %" />
+    <button class="sec" onclick="stepZoom(10)" title="Zoom in">+</button>
+    <code id="zoomPctTxt" style="min-width:36px;text-align:right">100%</code>
+    <button class="sec" id="filterBtn" onclick="toggleFilter()">Filter: Sharp</button>
+    <button class="sec" onclick="releaseAllKeys()" title="Release all held keys">Release Keys</button>
+    <button class="sec" onclick="toggleFull()">Fullscreen</button>
+  </header>
+  <main id="stage">
+    <canvas id="scr" width="640" height="360" tabindex="0"></canvas>
+  </main>
+  <script>
+    const canvas = document.getElementById('scr');
+    const stage = document.getElementById('stage');
+    const statusPill = document.getElementById('statusPill');
+    const glPill = document.getElementById('glPill');
+    const resPill = document.getElementById('resPill');
+    const fpsPill = document.getElementById('fpsPill');
+    const bwPill = document.getElementById('bwPill');
+
+    let ws = null;
+    let rxBuf = new Uint8Array(2 * 1024 * 1024);
+    let rxHead = 0, rxTail = 0;
+    let state = 'server_ver';
+    let fbW = 640, fbH = 360;
+    let fb555 = new Uint16Array(fbW * fbH);
+    let rectsLeft = 0;
+    let curRect = null;
+    let rleNeed = -1;
+    let pollFrames = 0;
+    let drawFrames = 0;
+    let lastStatsTs = performance.now();
+    let rxBytesSec = 0;
+    let lastMouseTs = 0;
+    let btnMask = 0;
+    let activeKeys = new Map();
+    let reqTimer = null;
+    let scaleMode = 'fit'; // 'fit', '1:1', 'width', 'custom'
+    let customZoom = 100;
+    let smoothFilter = false;
+    let dMinX = 0, dMinY = 0, dMaxX = 0, dMaxY = 0, hasDirty = false;
+    let frameInFlight = false, lastFrameReqTs = 0;
+
+    // WebGL2 setup with Canvas2D fallback
+    let gl = canvas.getContext('webgl2', { alpha: false, antialias: false, preserveDrawingBuffer: false });
+    let glTex = null;
+    let ctx2d = null;
+    let img2d = null;
+
+    function initRenderer() {
+      if (gl) {
+        const vsSrc = `#version 300 es
+          in vec2 a_pos;
+          out vec2 v_uv;
+          void main() {
+            v_uv = vec2((a_pos.x + 1.0) * 0.5, 1.0 - (a_pos.y + 1.0) * 0.5);
+            gl_Position = vec4(a_pos, 0.0, 1.0);
+          }`;
+        const fsSrc = `#version 300 es
+          precision mediump float;
+          uniform sampler2D u_tex;
+          in vec2 v_uv;
+          out vec4 o_col;
+          void main() {
+            vec2 rg = texture(u_tex, v_uv).rg;
+            int lo = int(rg.r * 255.0 + 0.5);
+            int hi = int(rg.g * 255.0 + 0.5);
+            int px = lo | (hi << 8);
+            o_col = vec4(float((px >> 10) & 31) / 31.0, float((px >> 5) & 31) / 31.0, float(px & 31) / 31.0, 1.0);
+          }`;
+        const compile = (t, s) => {
+          const sh = gl.createShader(t);
+          gl.shaderSource(sh, s);
+          gl.compileShader(sh);
+          if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(sh));
+          return sh;
+        };
+        try {
+          const prog = gl.createProgram();
+          gl.attachShader(prog, compile(gl.VERTEX_SHADER, vsSrc));
+          gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fsSrc));
+          gl.linkProgram(prog);
+          if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+          gl.useProgram(prog);
+          const vbo = gl.createBuffer();
+          gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+          gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
+          const loc = gl.getAttribLocation(prog, 'a_pos');
+          gl.enableVertexAttribArray(loc);
+          gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+          glTex = gl.createTexture();
+          gl.bindTexture(gl.TEXTURE_2D, glTex);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+          applyTexFilter();
+          gl.pixelStorei(gl.UNPACK_ALIGNMENT, 2);
+          glPill.textContent = 'GPU: WebGL2';
+          return;
+        } catch (_) {
+          gl = null;
+        }
+      }
+      ctx2d = canvas.getContext('2d');
+      glPill.textContent = 'CPU: 2D';
+    }
+
+    function applyTexFilter() {
+      if (!gl || !glTex) return;
+      gl.bindTexture(gl.TEXTURE_2D, glTex);
+      const f = smoothFilter ? gl.LINEAR : gl.NEAREST;
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, f);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, f);
+      canvas.style.imageRendering = smoothFilter ? 'auto' : 'pixelated';
+    }
+
+    function applyCanvasScale() {
+      const padW = Math.max(200, stage.clientWidth - 16);
+      const padH = Math.max(150, stage.clientHeight - 16);
+      let w = fbW, h = fbH, pct = 100;
+      if (scaleMode === 'fit') {
+        const s = Math.min(padW / fbW, padH / fbH);
+        w = Math.max(1, Math.floor(fbW * s));
+        h = Math.max(1, Math.floor(fbH * s));
+        pct = Math.round(s * 100);
+      } else if (scaleMode === 'stretch') {
+        w = Math.max(1, Math.floor(padW));
+        h = Math.max(1, Math.floor(padH));
+        pct = Math.round((w / fbW) * 100);
+      } else if (scaleMode === 'custom') {
+        const s = Math.max(0.5, Math.min(2.0, customZoom / 100.0));
+        w = Math.max(1, Math.floor(fbW * s));
+        h = Math.max(1, Math.floor(fbH * s));
+        pct = Math.round(s * 100);
+      }
+      canvas.style.width = w + 'px';
+      canvas.style.height = h + 'px';
+      const sl = document.getElementById('zoomSlider');
+      const pt = document.getElementById('zoomPctTxt');
+      if (sl) sl.value = String(Math.max(50, Math.min(200, pct)));
+      if (pt) pt.textContent = scaleMode === 'stretch' ? `${w}x${h}` : `${pct}%`;
+    }
+
+    function updateScaleBtnText() {
+      const labels = { fit: 'Scale: Fit', stretch: 'Scale: Fill HxV', '1:1': 'Scale: 1:1', custom: 'Scale: Custom' };
+      document.getElementById('scaleBtn').textContent = labels[scaleMode] || 'Scale: Fit';
+    }
+
+    function cycleScale() {
+      scaleMode = scaleMode === 'fit' ? 'stretch' : (scaleMode === 'stretch' ? '1:1' : 'fit');
+      updateScaleBtnText();
+      applyCanvasScale();
+    }
+
+    function setCustomZoom(val) {
+      customZoom = Math.max(50, Math.min(200, parseInt(val, 10) || 100));
+      scaleMode = 'custom';
+      updateScaleBtnText();
+      applyCanvasScale();
+    }
+
+    function stepZoom(delta) {
+      const cur = scaleMode === 'custom' ? customZoom : (parseInt(document.getElementById('zoomSlider').value, 10) || 100);
+      setCustomZoom(cur + delta);
+    }
+
+    function toggleFilter() {
+      smoothFilter = !smoothFilter;
+      document.getElementById('filterBtn').textContent = smoothFilter ? 'Filter: Smooth' : 'Filter: Sharp';
+      applyTexFilter();
+      if (gl && hasDirty === false) presentFrame(0, 0, fbW, fbH);
+    }
+
+    setInterval(() => {
+      const now = performance.now();
+      const dt = Math.max(0.25, (now - lastStatsTs) / 1000.0);
+      const pFps = Math.round(pollFrames / dt);
+      const dFps = Math.round(drawFrames / dt);
+      fpsPill.textContent = dFps > 0 ? `${pFps} fps (${dFps} draw)` : `${pFps} fps (idle)`;
+      bwPill.textContent = Math.round(rxBytesSec / 1024 / dt) + ' KB/s';
+      pollFrames = 0;
+      drawFrames = 0;
+      rxBytesSec = 0;
+      lastStatsTs = now;
+    }, 1000);
+
+    function rxAvail() { return rxTail - rxHead; }
+    function appendBytes(chunk) {
+      rxBytesSec += chunk.length;
+      if (rxHead > 0 && rxHead === rxTail) { rxHead = 0; rxTail = 0; }
+      if (rxTail + chunk.length > rxBuf.length) {
+        if (rxHead > 0) {
+          rxBuf.copyWithin(0, rxHead, rxTail);
+          rxTail -= rxHead;
+          rxHead = 0;
+        }
+        if (rxTail + chunk.length > rxBuf.length) {
+          const grown = new Uint8Array(Math.max(rxBuf.length * 2, rxTail + chunk.length));
+          grown.set(rxBuf.subarray(0, rxTail), 0);
+          rxBuf = grown;
+        }
+      }
+      rxBuf.set(chunk, rxTail);
+      rxTail += chunk.length;
+    }
+    function consume(n) {
+      const s = rxBuf.subarray(rxHead, rxHead + n);
+      rxHead += n;
+      if (rxHead === rxTail) { rxHead = 0; rxTail = 0; }
+      return s;
+    }
+
+    function sendBytes(arr) {
+      if (ws && ws.readyState === WebSocket.OPEN) ws.send(new Uint8Array(arr));
+    }
+    function setPixelFormatRGB555LE() {
+      sendBytes([0, 0, 0, 0,  16, 15, 0, 1,  0, 31, 0, 31, 0, 31,  10, 5, 0,  0, 0, 0]);
+    }
+    function setEncodings() {
+      sendBytes([
+        2, 0, 0, 3,
+        0xff, 0xff, 0xfe, 0xfc, // -260 RFB_ENC_RLE555
+        0x00, 0x00, 0x00, 0x00, // 0 Raw
+        0xff, 0xff, 0xff, 0x21  // -223 DesktopSize
+      ]);
+    }
+    function requestUpdate(inc) {
+      clearTimeout(reqTimer);
+      if (document.hidden) { frameInFlight = false; return; }
+      frameInFlight = true;
+      lastFrameReqTs = performance.now();
+      sendBytes([3, inc ? 1 : 0, 0, 0, 0, 0, (fbW >> 8) & 0xff, fbW & 0xff, (fbH >> 8) & 0xff, fbH & 0xff]);
+    }
+    setInterval(() => {
+      if (ws && ws.readyState === WebSocket.OPEN && state === 'msg' && !document.hidden &&
+          frameInFlight && (performance.now() - lastFrameReqTs) > 1500) {
+        requestUpdate(true);
+      }
+    }, 300);
+    function scheduleNext(ms) {
+      clearTimeout(reqTimer);
+      if (document.hidden) return;
+      if (ms <= 0) requestUpdate(true);
+      else reqTimer = setTimeout(() => requestUpdate(true), ms);
+    }
+
+    function rfbKey(ks, down) {
+      sendBytes([4, down ? 1 : 0, 0, 0, (ks >>> 24) & 0xff, (ks >>> 16) & 0xff, (ks >>> 8) & 0xff, ks & 0xff]);
+    }
+    function releaseAllKeys() {
+      for (const ks of activeKeys.values()) rfbKey(ks, false);
+      activeKeys.clear();
+      rfbKey(0xffffff, false);
+    }
+    function rfbPulse(ks) { rfbKey(ks, true); setTimeout(() => rfbKey(ks, false), 55); canvas.focus(); }
+    function sendCAD() { rfbKey(0xffe3, true); rfbKey(0xffe9, true); rfbKey(0xffff, true); setTimeout(() => { rfbKey(0xffff, false); rfbKey(0xffe9, false); rfbKey(0xffe3, false); }, 70); canvas.focus(); }
+    function sendCtrlC() { rfbKey(0xffe3, true); rfbKey(0x63, true); setTimeout(() => { rfbKey(0x63, false); rfbKey(0xffe3, false); }, 70); canvas.focus(); }
+    function sendAltTab() { rfbKey(0xffe9, true); rfbKey(0xff09, true); setTimeout(() => { rfbKey(0xff09, false); rfbKey(0xffe9, false); }, 70); canvas.focus(); }
+    function toggleFull() {
+      if (!document.fullscreenElement) stage.requestFullscreen().catch(() => {});
+      else document.exitFullscreen().catch(() => {});
+    }
+    document.addEventListener('fullscreenchange', () => setTimeout(applyCanvasScale, 40));
+    window.addEventListener('resize', applyCanvasScale);
+    if (typeof ResizeObserver !== 'undefined') {
+      new ResizeObserver(() => applyCanvasScale()).observe(stage);
+    }
+
+    function keyToX11(e) {
+      const numpad = { NumpadEnter: 0xff8d, NumpadDecimal: 0xffae, NumpadAdd: 0xffab, NumpadSubtract: 0xffad, NumpadMultiply: 0xffaa, NumpadDivide: 0xffaf };
+      if (numpad[e.code]) return numpad[e.code];
+      if (/^Numpad[0-9]$/.test(e.code)) return 0xffb0 + parseInt(e.code.slice(6), 10);
+      const special = {
+        Enter: 0xff0d, Escape: 0xff1b, Backspace: 0xff08, Tab: 0xff09,
+        Delete: 0xffff, Insert: 0xff63, Home: 0xff50, End: 0xff57,
+        PageUp: 0xff55, PageDown: 0xff56, ArrowLeft: 0xff51, ArrowUp: 0xff52,
+        ArrowRight: 0xff53, ArrowDown: 0xff54, CapsLock: 0xffe5,
+        Shift: e.location === 2 ? 0xffe2 : 0xffe1,
+        Control: e.location === 2 ? 0xffe4 : 0xffe3,
+        Alt: e.location === 2 ? 0xffea : 0xffe9,
+        Meta: e.location === 2 ? 0xffec : 0xffeb,
+      };
+      if (special[e.key]) return special[e.key];
+      if (/^F([1-9]|1[0-2])$/.test(e.key)) return 0xffbd + parseInt(e.key.slice(1), 10);
+      if (e.key.length === 1) return e.key.charCodeAt(0);
+      return 0;
+    }
+
+    stage.addEventListener('mousedown', (e) => { if (e.target === stage) canvas.focus(); });
+    canvas.addEventListener('blur', releaseAllKeys);
+    window.addEventListener('blur', releaseAllKeys);
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) releaseAllKeys();
+      else if (ws && ws.readyState === WebSocket.OPEN && state === 'msg') requestUpdate(true);
+    });
+    canvas.addEventListener('keydown', (e) => {
+      const ks = keyToX11(e); if (!ks) return; e.preventDefault(); if (e.repeat) return;
+      const kcode = e.code || e.key; activeKeys.set(kcode, ks); rfbKey(ks, true);
+    });
+    canvas.addEventListener('keyup', (e) => {
+      const kcode = e.code || e.key; const ks = activeKeys.has(kcode) ? activeKeys.get(kcode) : keyToX11(e);
+      if (!ks) return; e.preventDefault(); activeKeys.delete(kcode); rfbKey(ks, false);
+    });
+
+    function sendPointer(e, force) {
+      const now = performance.now();
+      if (!force && now - lastMouseTs < 16) return;
+      lastMouseTs = now;
+      const r = canvas.getBoundingClientRect();
+      if (!r.width || !r.height) return;
+      const x = Math.max(0, Math.min(fbW - 1, Math.round((e.clientX - r.left) * fbW / r.width)));
+      const y = Math.max(0, Math.min(fbH - 1, Math.round((e.clientY - r.top) * fbH / r.height)));
+      sendBytes([5, btnMask, (x >> 8) & 0xff, x & 0xff, (y >> 8) & 0xff, y & 0xff]);
+    }
+    canvas.addEventListener('mousemove', (e) => sendPointer(e, false));
+    canvas.addEventListener('mousedown', (e) => {
+      canvas.focus();
+      btnMask = ((e.buttons & 1) ? 1 : 0) | ((e.buttons & 4) ? 2 : 0) | ((e.buttons & 2) ? 4 : 0);
+      sendPointer(e, true);
+    });
+    canvas.addEventListener('mouseup', (e) => {
+      btnMask = ((e.buttons & 1) ? 1 : 0) | ((e.buttons & 4) ? 2 : 0) | ((e.buttons & 2) ? 4 : 0);
+      sendPointer(e, true);
+    });
+    canvas.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      const wb = e.deltaY < 0 ? 8 : 16;
+      const orig = btnMask;
+      btnMask = orig | wb;
+      sendPointer(e, true);
+      btnMask = orig;
+      sendPointer(e, true);
+    }, { passive: false });
+    canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+    function resizeFb(w, h) {
+      fbW = w; fbH = h;
+      canvas.width = w; canvas.height = h;
+      fb555 = new Uint16Array(w * h);
+      resPill.textContent = w + 'x' + h;
+      if (gl && glTex) {
+        gl.viewport(0, 0, w, h);
+        gl.bindTexture(gl.TEXTURE_2D, glTex);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG8, w, h, 0, gl.RG, gl.UNSIGNED_BYTE, null);
+      } else if (ctx2d) {
+        img2d = ctx2d.createImageData(w, h);
+      }
+      applyCanvasScale();
+    }
+
+    function markDirty(rx, ry, rw, rh) {
+      if (!hasDirty) {
+        dMinX = rx; dMinY = ry; dMaxX = rx + rw; dMaxY = ry + rh; hasDirty = true;
+      } else {
+        if (rx < dMinX) dMinX = rx;
+        if (ry < dMinY) dMinY = ry;
+        if (rx + rw > dMaxX) dMaxX = rx + rw;
+        if (ry + rh > dMaxY) dMaxY = ry + rh;
+      }
+    }
+
+    function presentFrame(x0, y0, w, h) {
+      if (gl && glTex) {
+        gl.bindTexture(gl.TEXTURE_2D, glTex);
+        gl.pixelStorei(gl.UNPACK_ROW_LENGTH, fbW);
+        gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, x0);
+        gl.pixelStorei(gl.UNPACK_SKIP_ROWS, y0);
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, x0, y0, w, h, gl.RG, gl.UNSIGNED_BYTE, new Uint8Array(fb555.buffer));
+        gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
+        gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, 0);
+        gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 0);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      } else if (ctx2d && img2d) {
+        const d = img2d.data;
+        for (let y = y0; y < y0 + h; y++) {
+          for (let x = x0; x < x0 + w; x++) {
+            const px = fb555[y * fbW + x];
+            const di = (y * fbW + x) * 4;
+            const r = (px >> 10) & 31, g = (px >> 5) & 31, b = px & 31;
+            d[di + 0] = (r << 3) | (r >> 2);
+            d[di + 1] = (g << 3) | (g >> 2);
+            d[di + 2] = (b << 3) | (b >> 2);
+            d[di + 3] = 255;
+          }
+        }
+        ctx2d.putImageData(img2d, 0, 0, x0, y0, w, h);
+      }
+    }
+
+    function decodeRLE555(r, px) {
+      let si = 0, outIdx = 0;
+      const total = r.rw * r.rh;
+      while (outIdx < total && si + 1 < px.length) {
+        const word = px[si] | (px[si + 1] << 8);
+        si += 2;
+        if (word & 0x8000) {
+          const run = word & 0x7fff;
+          const val = px[si] | (px[si + 1] << 8);
+          si += 2;
+          for (let k = 0; k < run && outIdx < total; k++) {
+            const ty = Math.floor(outIdx / r.rw), tx = outIdx % r.rw;
+            fb555[(r.ry + ty) * fbW + (r.rx + tx)] = val;
+            outIdx++;
+          }
+        } else {
+          const ty = Math.floor(outIdx / r.rw), tx = outIdx % r.rw;
+          fb555[(r.ry + ty) * fbW + (r.rx + tx)] = word;
+          outIdx++;
+        }
+      }
+    }
+
+    function finishRect() {
+      rectsLeft--;
+      if (rectsLeft === 0) {
+        frameInFlight = false;
+        pollFrames++;
+        if (hasDirty) {
+          presentFrame(dMinX, dMinY, dMaxX - dMinX, dMaxY - dMinY);
+          drawFrames++;
+          hasDirty = false;
+        }
+        state = 'msg';
+        scheduleNext(0);
+      } else {
+        state = 'rect_hdr';
+      }
+    }
+
+    function processRFB() {
+      while (true) {
+        if (state === 'server_ver') {
+          if (rxAvail() < 12) return;
+          consume(12);
+          sendBytes(new TextEncoder().encode('RFB 003.008\n'));
+          state = 'sec_types';
+        } else if (state === 'sec_types') {
+          if (rxAvail() < 1) return;
+          const cnt = rxBuf[rxHead];
+          if (rxAvail() < 1 + cnt) return;
+          consume(1 + cnt);
+          sendBytes([1]);
+          state = 'sec_result';
+        } else if (state === 'sec_result') {
+          if (rxAvail() < 4) return;
+          consume(4);
+          sendBytes([1]);
+          state = 'server_init';
+        } else if (state === 'server_init') {
+          if (rxAvail() < 24) return;
+          const nlen = (rxBuf[rxHead + 20] << 24) | (rxBuf[rxHead + 21] << 16) | (rxBuf[rxHead + 22] << 8) | rxBuf[rxHead + 23];
+          if (rxAvail() < 24 + nlen) return;
+          const si = consume(24 + nlen);
+          resizeFb((si[0] << 8) | si[1], (si[2] << 8) | si[3]);
+          setPixelFormatRGB555LE();
+          setEncodings();
+          statusPill.textContent = 'Live (:5901)';
+          statusPill.className = 'pill on';
+          canvas.focus();
+          requestUpdate(false);
+          state = 'msg';
+        } else if (state === 'msg') {
+          if (rxAvail() < 1) return;
+          if (rxBuf[rxHead] === 0) {
+            if (rxAvail() < 4) return;
+            const fbh = consume(4);
+            rectsLeft = (fbh[2] << 8) | fbh[3];
+            hasDirty = false;
+            if (rectsLeft === 0) { frameInFlight = false; pollFrames++; scheduleNext(6); }
+            else state = 'rect_hdr';
+          } else {
+            return;
+          }
+        } else if (state === 'rect_hdr') {
+          if (rxAvail() < 12) return;
+          const rh = consume(12);
+          const rx = (rh[0] << 8) | rh[1], ry = (rh[2] << 8) | rh[3];
+          const rw = (rh[4] << 8) | rh[5], rh_ = (rh[6] << 8) | rh[7];
+          const enc = ((rh[8] << 24) | (rh[9] << 16) | (rh[10] << 8) | rh[11]) >> 0;
+          if (enc === -223) {
+            resizeFb(rw, rh_);
+            finishRect();
+            continue;
+          }
+          curRect = { rx, ry, rw, rh: rh_, enc };
+          if (enc === -260) {
+            rleNeed = -1;
+            state = 'rect_rle';
+          } else {
+            state = 'rect_pix';
+          }
+        } else if (state === 'rect_rle') {
+          if (rleNeed < 0) {
+            if (rxAvail() < 4) return;
+            const lb = consume(4);
+            rleNeed = ((lb[0] << 24) | (lb[1] << 16) | (lb[2] << 8) | lb[3]) >>> 0;
+          }
+          if (rxAvail() < rleNeed) return;
+          const px = consume(rleNeed);
+          decodeRLE555(curRect, px);
+          markDirty(curRect.rx, curRect.ry, curRect.rw, curRect.rh);
+          finishRect();
+        } else if (state === 'rect_pix') {
+          const r = curRect;
+          const need = r.rw * r.rh * 2;
+          if (rxAvail() < need) return;
+          const px = consume(need);
+          let si = 0;
+          for (let y = 0; y < r.rh; y++) {
+            for (let x = 0; x < r.rw; x++) {
+              fb555[(r.ry + y) * fbW + (r.rx + x)] = px[si] | (px[si + 1] << 8);
+              si += 2;
+            }
+          }
+          markDirty(r.rx, r.ry, r.rw, r.rh);
+          finishRect();
+        }
+      }
+    }
+
+    function connect() {
+      clearTimeout(reqTimer);
+      rxHead = 0; rxTail = 0;
+      state = 'server_ver';
+      statusPill.className = 'pill';
+      const host = location.hostname || '192.168.1.12';
+      ws = new WebSocket('ws://' + host + ':5901/');
+      ws.binaryType = 'arraybuffer';
+      ws.onopen = () => { statusPill.textContent = 'Handshaking...'; };
+      ws.onmessage = (ev) => { appendBytes(new Uint8Array(ev.data)); processRFB(); };
+      ws.onclose = () => { releaseAllKeys(); statusPill.textContent = 'Reconnecting...'; setTimeout(connect, 1500); };
+      ws.onerror = () => { statusPill.textContent = 'WS Error'; };
+    }
+    initRenderer();
+    resizeFb(640, 360);
+    connect();
+  </script>
+</body>
+</html>

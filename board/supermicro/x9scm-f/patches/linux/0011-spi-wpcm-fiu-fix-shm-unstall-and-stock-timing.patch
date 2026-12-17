@@ -1,0 +1,91 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: new-bmc <x9scm-f@local>
+Date: Wed, 16 Dec 2026 17:30:00 +0000
+Subject: [PATCH] spi: wpcm-fiu: unstall host after every op and apply stock FIU init
+
+wpcm_fiu_exec_op() previously returned early on matched shapes without
+calling wpcm_fiu_stall_host(fiu, false), leaving SHM_FLASH_SIZE_STALL_HOST
+stuck set after every SPI transaction. Apply the stock Hermon FIU init
+sequence (PROT_CLEAR, FIU_CFG=0x80, FIU_BURST_BFG=0x22, RESP_CFG=0,
+CFBB_PROT=0xff, PROT_LOCK=0, SPI_FL_CFG=0x20, SPI_TIM=0x0b, UMA_ECTS=0x0f)
+and clear FIU_UMA_CTS_EXEC_DONE before setting it in wpcm_fiu_do_uma().
+---
+diff --git a/drivers/spi/spi-wpcm-fiu.c b/drivers/spi/spi-wpcm-fiu.c
+--- a/drivers/spi/spi-wpcm-fiu.c
++++ b/drivers/spi/spi-wpcm-fiu.c
+@@ -2,6 +2,7 @@
+ // Copyright (C) 2022 Jonathan Neuschäfer
+ 
+ #include <linux/clk.h>
++#include <linux/delay.h>
+ #include <linux/mfd/syscon.h>
+ #include <linux/mod_devicetable.h>
+ #include <linux/module.h>
+@@ -22,6 +23,7 @@
+ #define FIU_PROT_LOCK	0x10
+ #define FIU_PROT_CLEAR	0x11
+ #define FIU_SPI_FL_CFG	0x14
++#define FIU_SPI_TIM	0x15
+ #define FIU_UMA_CODE	0x16
+ #define FIU_UMA_AB0	0x17
+ #define FIU_UMA_AB1	0x18
+@@ -34,6 +36,7 @@
+ #define FIU_UMA_ECTS	0x1f
+ 
+ #define FIU_BURST_CFG_R16	3
++#define FIU_BURST_CFG_STOCK	0x22
+ 
+ #define FIU_UMA_CTS_D_SIZE(x)	(x)
+ #define FIU_UMA_CTS_A_SIZE	BIT(3)
+@@ -106,6 +109,7 @@
+ 		cts |= FIU_UMA_CTS_WR;
+ 	cts |= FIU_UMA_CTS_D_SIZE(data_bytes);
+ 
++	writeb(cts & ~FIU_UMA_CTS_EXEC_DONE, fiu->regs + FIU_UMA_CTS);
+ 	writeb(cts, fiu->regs + FIU_UMA_CTS);
+ 
+ 	for (i = 0; i < UMA_WAIT_ITERATIONS; i++)
+@@ -353,15 +357,16 @@
+ {
+ 	struct wpcm_fiu_spi *fiu = spi_controller_get_devdata(mem->spi->controller);
+ 	const struct wpcm_fiu_op_shape *shape = wpcm_fiu_find_op_shape(op);
++	int ret = -EOPNOTSUPP;
+ 
+ 	wpcm_fiu_stall_host(fiu, true);
+ 
+ 	if (shape)
+-		return shape->exec(mem, op);
++		ret = shape->exec(mem, op);
+ 
+ 	wpcm_fiu_stall_host(fiu, false);
+ 
+-	return -EOPNOTSUPP;
++	return ret;
+ }
+ 
+ static int wpcm_fiu_adjust_op_size(struct spi_mem *mem, struct spi_mem_op *op)
+@@ -425,10 +430,21 @@
+ 
+ static void wpcm_fiu_hw_init(struct wpcm_fiu_spi *fiu)
+ {
+-	/* Configure memory-mapped flash access */
+-	writeb(FIU_BURST_CFG_R16, fiu->regs + FIU_BURST_BFG);
++	/* Match stock Hermon FIU init sequence (PROT_CLEAR -> config -> timing) */
++	writeb(0x87, fiu->regs + FIU_PROT_CLEAR);
++	udelay(10);
++	writeb(0x61, fiu->regs + FIU_PROT_CLEAR);
++	udelay(10);
++	writeb(0x63, fiu->regs + FIU_PROT_CLEAR);
++	udelay(10);
++
+ 	writeb(MAX_MEMORY_SIZE_TOTAL / (512 << 10), fiu->regs + FIU_CFG);
+-	writeb(MAX_MEMORY_SIZE_PER_CS / (512 << 10) | BIT(6), fiu->regs + FIU_SPI_FL_CFG);
++	writeb(FIU_BURST_CFG_STOCK, fiu->regs + FIU_BURST_BFG);
++	writeb(0x00, fiu->regs + FIU_RESP_CFG);
++	writeb(0xff, fiu->regs + FIU_CFBB_PROT);
++	writeb(0x00, fiu->regs + FIU_PROT_LOCK);
++	writeb(MAX_MEMORY_SIZE_PER_CS / (512 << 10), fiu->regs + FIU_SPI_FL_CFG);
++	writeb(0x0b, fiu->regs + FIU_SPI_TIM);
+ 
+ 	/* Deassert all manually asserted chip selects */
+ 	writeb(0x0f, fiu->regs + FIU_UMA_ECTS);

@@ -1,0 +1,17 @@
+*.bin
+*.rom
+*.img
+*.ubi
+*.ubifs
+*.tar
+*.tar.*
+*.o
+*.ko
+*.elf
+output/
+out/
+images/
+board/supermicro/x9scm-f/rootfs_overlay/root/.ssh/authorized_keys
+__pycache__/
+*.pyc
+.DS_Store

@@ -1,0 +1,47 @@
+#!/bin/sh
+set -e
+
+PATH="/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+export PATH
+
+CONF_DIR="/etc/new-bmc"
+CONF_FILE="${CONF_DIR}/ipmi.conf"
+PERSIST_CONF="/var/lib/new-bmc/config/ipmi.conf"
+PID_FILE="/var/run/bmc-ipmid.pid"
+
+ensure_conf() {
+  mkdir -p "${CONF_DIR}"
+  if [ ! -f "${CONF_FILE}" ] && [ -r "${PERSIST_CONF}" ]; then
+    cp -a "${PERSIST_CONF}" "${CONF_FILE}"
+    chmod 600 "${CONF_FILE}"
+  fi
+  if [ ! -f "${CONF_FILE}" ]; then
+    umask 077
+    printf 'user=admin\npass=newbmc\n' > "${CONF_FILE}"
+    chmod 600 "${CONF_FILE}"
+  fi
+  if [ -d /var/lib/new-bmc/config ] && [ -w /var/lib/new-bmc/config ] && [ ! -f "${PERSIST_CONF}" ]; then
+    umask 077
+    cp -a "${CONF_FILE}" "${PERSIST_CONF}" 2>/dev/null || true
+    chmod 600 "${PERSIST_CONF}" 2>/dev/null || true
+  fi
+}
+
+case "${1:-start}" in
+  start)
+    if [ -x /usr/local/bin/bmc-ipmid ]; then
+      ensure_conf
+      printf 'Starting IPMI-over-LAN daemon (UDP :623)... '
+      start-stop-daemon -S -b -m -p "${PID_FILE}" -x /usr/local/bin/bmc-ipmid
+      echo "OK"
+    fi
+    ;;
+  stop)
+    start-stop-daemon -K -p "${PID_FILE}" 2>/dev/null || true
+    rm -f "${PID_FILE}"
+    ;;
+  restart)
+    "$0" stop
+    "$0" start
+    ;;
+esac

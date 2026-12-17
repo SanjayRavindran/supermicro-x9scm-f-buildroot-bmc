@@ -1,0 +1,23 @@
+#!/bin/sh
+set -e
+
+PATH="/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+export PATH
+
+case "${1:-start}" in
+  start)
+    if [ -f /nv/net.conf ] || [ -f /var/lib/new-bmc/net.conf ]; then
+      printf "Applying custom BMC network/NC-SI mode... "
+      bmc-net apply >/dev/null 2>&1 && echo "OK" || echo "warn"
+    fi
+    ;;
+  stop)
+    if ip link show bond0 >/dev/null 2>&1; then
+      ip link set bond0 down 2>/dev/null || true
+    fi
+    ;;
+  restart)
+    "$0" stop
+    "$0" start
+    ;;
+esac

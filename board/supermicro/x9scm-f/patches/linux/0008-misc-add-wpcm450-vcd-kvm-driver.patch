@@ -1,0 +1,739 @@
+From baabf2444fdf18765ff55ce651ce1ef2b704d3f9 Mon Sep 17 00:00:00 2001
+From: OnePlus 5T Mainline Dev <dev@oneplus5t.local>
+Date: Tue, 15 Dec 2026 16:40:59 +0000
+Subject: [PATCH] misc: add Nuvoton WPCM450 VCD + GFXI KVM driver
+
+---
+ drivers/misc/Kconfig       |   8 +
+ drivers/misc/Makefile      |   1 +
+ drivers/misc/wpcm450-vcd.c | 693 +++++++++++++++++++++++++++++++++++++
+ 3 files changed, 702 insertions(+)
+ create mode 100644 drivers/misc/wpcm450-vcd.c
+
+diff --git a/drivers/misc/Kconfig b/drivers/misc/Kconfig
+index 4fb291f0b..dcf53b50e 100644
+--- a/drivers/misc/Kconfig
++++ b/drivers/misc/Kconfig
+@@ -591,4 +591,12 @@ source "drivers/misc/cardreader/Kconfig"
+ source "drivers/misc/uacce/Kconfig"
+ source "drivers/misc/pvpanic/Kconfig"
+ source "drivers/misc/mchp_pci1xxxx/Kconfig"
++config WPCM450_VCD
++	tristate "Nuvoton WPCM450 Video Capture & Differentiation (VCD) KVM driver"
++	depends on ARCH_WPCM450 || COMPILE_TEST
++	select MFD_SYSCON
++	help
++	  Enables /dev/vcd0 for video capture and GFXI timing telemetry on
++	  Nuvoton WPCM450 BMCs.
++
+ endmenu
+diff --git a/drivers/misc/Makefile b/drivers/misc/Makefile
+index ea6ea5bbb..57b372d35 100644
+--- a/drivers/misc/Makefile
++++ b/drivers/misc/Makefile
+@@ -68,3 +68,4 @@ obj-$(CONFIG_TMR_INJECT)	+= xilinx_tmr_inject.o
+ obj-$(CONFIG_TPS6594_ESM)	+= tps6594-esm.o
+ obj-$(CONFIG_TPS6594_PFSM)	+= tps6594-pfsm.o
+ obj-$(CONFIG_NSM)		+= nsm.o
++obj-$(CONFIG_WPCM450_VCD)	+= wpcm450-vcd.o
+diff --git a/drivers/misc/wpcm450-vcd.c b/drivers/misc/wpcm450-vcd.c
+new file mode 100644
+index 000000000..b1393fe0d
+--- /dev/null
++++ b/drivers/misc/wpcm450-vcd.c
+@@ -0,0 +1,693 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Nuvoton WPCM450 Video Capture & Differentiation (VCD) + GFXI KVM driver
++ */
++
++#include <linux/bitops.h>
++#include <linux/completion.h>
++#include <linux/delay.h>
++#include <linux/dma-mapping.h>
++#include <linux/interrupt.h>
++#include <linux/io.h>
++#include <linux/ioctl.h>
++#include <linux/jiffies.h>
++#include <linux/list.h>
++#include <linux/mfd/syscon.h>
++#include <linux/miscdevice.h>
++#include <linux/mm.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/regmap.h>
++#include <linux/slab.h>
++#include <linux/uaccess.h>
++#include <linux/wait.h>
++
++#define VCD_FBA_ADR		0x00
++#define VCD_FBB_ADR		0x04
++#define VCD_FB_LP		0x08
++#define VCD_CAP_RES		0x0c
++#define VCD_MODE		0x14
++#define  VCD_MODE_VCDE		BIT(0)
++#define  VCD_MODE_CM565		BIT(1)
++#define  VCD_MODE_IDBC		BIT(3)
++#define  VCD_MODE_COLOR_NORM	(0x0 << 4)
++#define  VCD_MODE_KVM_BW_SET	BIT(10)
++#define VCD_CMD			0x18
++#define  VCD_CMD_GO		BIT(0)
++#define  VCD_CMD_RST		BIT(1)
++#define  VCD_CMD_OP_COMPARE	(0x2 << 4)
++#define VCD_STAT		0x1c
++#define  VCD_STAT_DONE		BIT(0)
++#define  VCD_STAT_IFOR		BIT(3)
++#define VCD_INTE		0x20
++#define  VCD_INTE_DONE_IFOR	(VCD_STAT_DONE | VCD_STAT_IFOR)
++
++#define GFXI_DISPST		0x00
++#define  GFXI_DISPST_HSCROFF	BIT(1)
++#define  GFXI_DISPST_MGAMODE	BIT(7)
++#define GFXI_HVCNTL		0x10
++#define GFXI_HVCNTH		0x14
++#define GFXI_VVCNTL		0x20
++#define GFXI_VVCNTH		0x24
++
++#define VCD_FB_ALLOC_MAX	(4 * 1024 * 1024)
++#define VCD_FB_ALLOC_MID	(3 * 1024 * 1024)
++#define VCD_FB_ALLOC_FALLBACK	(2 * 1024 * 1024)
++#define VCD_DIFF_SIZE		512
++#define VCD_REUSE_MS		8
++
++struct wpcm450_vcd_info {
++	__u32 width;
++	__u32 height;
++	__u32 stride;
++	__u32 bpp;
++	__u32 fb_size;
++	__u32 dispst;
++	__u32 pdid;
++	__u32 signal_ok;
++	__u32 irq_count;
++};
++
++struct wpcm450_vcd_cap {
++	__u32 compare;
++	__u32 status;
++	__u32 width;
++	__u32 height;
++	__u32 stride;
++	__u32 reserved;
++};
++
++struct wpcm450_vcd_diff {
++	__u8 bytes[VCD_DIFF_SIZE];
++};
++
++#define VCD_IOC_GET_INFO	_IOR('V', 1, struct wpcm450_vcd_info)
++#define VCD_IOC_CAPTURE		_IOWR('V', 2, struct wpcm450_vcd_cap)
++#define VCD_IOC_GET_DIFF	_IOR('V', 3, struct wpcm450_vcd_diff)
++
++struct wpcm450_vcd {
++	struct device *dev;
++	struct miscdevice misc;
++	void __iomem *vcd_base;
++	void __iomem *diff_base;
++	void __iomem *gfxi_base;
++	void *fb_virt;
++	dma_addr_t fb_dma;
++	size_t fb_size;
++	struct mutex lock;
++	struct list_head ctx_list;
++	wait_queue_head_t wq;
++	bool done;
++	bool cap_valid;
++	u32 last_stat;
++	u32 irq_count;
++	u32 pdid;
++	u32 last_w;
++	u32 last_h;
++	u32 last_dispst;
++	u32 cur_w;
++	u32 cur_h;
++	u32 cur_stride;
++	u32 cur_status;
++	unsigned long last_cap_jiffies;
++};
++
++struct wpcm450_vcd_ctx {
++	struct wpcm450_vcd *vcd;
++	struct list_head node;
++	u8 sw_diff[VCD_DIFF_SIZE];
++	bool full_dirty;
++};
++
++static inline struct wpcm450_vcd_ctx *file_to_ctx(struct file *f)
++{
++	return f->private_data;
++}
++
++static inline struct wpcm450_vcd *file_to_vcd(struct file *f)
++{
++	return file_to_ctx(f)->vcd;
++}
++
++static u32 wpcm450_vcd_calc_pitch(u32 hres)
++{
++	u32 linebytes = hres * 2;
++	u32 pitch = 512;
++
++	/* VCD_FB_LP requires power-of-2 pitch aligned to >=512..4096 */
++	while (pitch < linebytes && pitch < 4096)
++		pitch <<= 1;
++
++	return pitch;
++}
++
++static void wpcm450_vcd_reset_sm(struct wpcm450_vcd *vcd)
++{
++	u32 off;
++
++	writel(0, vcd->vcd_base + VCD_INTE);
++	writel(0, vcd->vcd_base + VCD_MODE);
++	writel(VCD_CMD_RST, vcd->vcd_base + VCD_CMD);
++	usleep_range(800, 1000);
++	writel(0xffffffff, vcd->vcd_base + VCD_STAT);
++	for (off = 0x30; off <= 0x58; off += 8)
++		writel(0, vcd->vcd_base + off);
++}
++
++static void wpcm450_vcd_read_timing(struct wpcm450_vcd *vcd,
++				    struct wpcm450_vcd_info *info)
++{
++	u32 dispst = readl(vcd->gfxi_base + GFXI_DISPST) & 0xff;
++	u32 hres, vres;
++
++	memset(info, 0, sizeof(*info));
++	info->dispst = dispst;
++	info->pdid = vcd->pdid;
++	info->bpp = 16;
++	info->fb_size = (u32)vcd->fb_size;
++	info->irq_count = vcd->irq_count;
++
++	if (dispst == 0x00 || dispst == 0x01 || dispst == 0xff ||
++	    (dispst & GFXI_DISPST_HSCROFF)) {
++		info->signal_ok = 0;
++		return;
++	}
++
++	hres = (((readl(vcd->gfxi_base + GFXI_HVCNTH) & 0x7) << 8) +
++		(readl(vcd->gfxi_base + GFXI_HVCNTL) & 0xff)) + 1;
++	vres = ((readl(vcd->gfxi_base + GFXI_VVCNTH) & 0x7) << 8) +
++	       (readl(vcd->gfxi_base + GFXI_VVCNTL) & 0xff);
++
++	if (hres < 320 || hres > 1280 || vres < 200 || vres > 1024) {
++		info->signal_ok = 0;
++		return;
++	}
++
++	info->signal_ok = 1;
++	info->width = hres;
++	info->height = vres;
++	info->stride = wpcm450_vcd_calc_pitch(hres);
++}
++
++static irqreturn_t wpcm450_vcd_irq(int irq, void *data)
++{
++	struct wpcm450_vcd *vcd = data;
++	u32 stat = readl(vcd->vcd_base + VCD_STAT);
++
++	if (!(stat & VCD_INTE_DONE_IFOR))
++		return IRQ_NONE;
++
++	writel(0, vcd->vcd_base + VCD_INTE);
++	writel(stat, vcd->vcd_base + VCD_STAT);
++	vcd->last_stat = stat;
++	vcd->irq_count++;
++	vcd->done = true;
++	wake_up_interruptible(&vcd->wq);
++
++	return IRQ_HANDLED;
++}
++
++static int wpcm450_vcd_mmap(struct file *file, struct vm_area_struct *vma)
++{
++	struct wpcm450_vcd *vcd = file_to_vcd(file);
++	unsigned long size = vma->vm_end - vma->vm_start;
++
++	if (size > vcd->fb_size)
++		return -EINVAL;
++
++	vma->vm_page_prot = pgprot_noncached(vma->vm_page_prot);
++	return remap_pfn_range(vma, vma->vm_start,
++			       PFN_DOWN(vcd->fb_dma) + vma->vm_pgoff,
++			       size, vma->vm_page_prot);
++}
++
++static ssize_t wpcm450_vcd_read(struct file *file, char __user *buf,
++				size_t count, loff_t *ppos)
++{
++	struct wpcm450_vcd *vcd = file_to_vcd(file);
++
++	if (*ppos < 0 || *ppos >= vcd->fb_size)
++		return 0;
++	if (count > vcd->fb_size - *ppos)
++		count = vcd->fb_size - *ppos;
++	if (!count)
++		return 0;
++
++	if (mutex_lock_interruptible(&vcd->lock))
++		return -ERESTARTSYS;
++	if (copy_to_user(buf, (const u8 *)vcd->fb_virt + *ppos, count)) {
++		mutex_unlock(&vcd->lock);
++		return -EFAULT;
++	}
++	*ppos += count;
++	mutex_unlock(&vcd->lock);
++	return count;
++}
++
++static void wpcm450_vcd_mark_all_dirty(u8 *diff, u32 w, u32 h)
++{
++	u32 tx_cnt = (w + 31) >> 5;
++	u32 ty_cnt = (h + 31) >> 5;
++	u32 total = tx_cnt * ty_cnt;
++	u32 i;
++
++	memset(diff, 0, VCD_DIFF_SIZE);
++	for (i = 0; i < total && (i >> 3) < VCD_DIFF_SIZE; i++)
++		diff[i >> 3] |= BIT(i & 7);
++}
++
++static void wpcm450_vcd_read_hw_diff(struct wpcm450_vcd *vcd, u32 w, u32 h,
++				     u8 *hw_diff, u32 *min_y_out, u32 *max_y_out)
++{
++	u32 y_blks = (h + 15) >> 4;
++	u32 x_blks = (w + 15) >> 4;
++	u32 words_per_row = (x_blks + 31) >> 5;
++	u32 tx_cnt = (w + 31) >> 5;
++	u32 min_y = h;
++	u32 max_y = 0;
++	u32 yb, wi;
++
++	if (words_per_row > 3)
++		words_per_row = 3;
++
++	memset(hw_diff, 0, VCD_DIFF_SIZE);
++	for (yb = 0; yb < y_blks; yb++) {
++		u32 row_off = (yb << 4) * 4; /* 64 bytes per 16px row in 0xb0010000 */
++
++		for (wi = 0; wi < words_per_row; wi++) {
++			/* Strictly scalar 32-bit readl(); ldmia/memcpy_fromio aborts on diff_base */
++			u32 mask = readl(vcd->diff_base + row_off + wi * 4);
++
++			if (!mask)
++				continue;
++
++			if ((yb << 4) < min_y)
++				min_y = yb << 4;
++			if (((yb + 1) << 4) > max_y)
++				max_y = (yb + 1) << 4;
++
++			while (mask) {
++				u32 bit = __ffs(mask);
++				u32 xb = (wi << 5) + bit;
++
++				mask &= mask - 1;
++				if (xb >= x_blks)
++					continue;
++				{
++					u32 tidx = (yb >> 1) * tx_cnt + (xb >> 1);
++
++					if ((tidx >> 3) < VCD_DIFF_SIZE)
++						hw_diff[tidx >> 3] |= BIT(tidx & 7);
++				}
++			}
++		}
++	}
++
++	if (max_y > h)
++		max_y = h;
++	*min_y_out = min_y;
++	*max_y_out = max_y;
++}
++
++static int wpcm450_vcd_open(struct inode *inode, struct file *file)
++{
++	struct wpcm450_vcd *vcd = container_of(file->private_data,
++					       struct wpcm450_vcd, misc);
++	struct wpcm450_vcd_ctx *ctx;
++
++	ctx = kzalloc(sizeof(*ctx), GFP_KERNEL);
++	if (!ctx)
++		return -ENOMEM;
++
++	ctx->vcd = vcd;
++	ctx->full_dirty = true;
++	INIT_LIST_HEAD(&ctx->node);
++
++	mutex_lock(&vcd->lock);
++	list_add_tail(&ctx->node, &vcd->ctx_list);
++	mutex_unlock(&vcd->lock);
++
++	file->private_data = ctx;
++	return 0;
++}
++
++static int wpcm450_vcd_release(struct inode *inode, struct file *file)
++{
++	struct wpcm450_vcd_ctx *ctx = file_to_ctx(file);
++	struct wpcm450_vcd *vcd = ctx->vcd;
++
++	mutex_lock(&vcd->lock);
++	list_del(&ctx->node);
++	mutex_unlock(&vcd->lock);
++
++	kfree(ctx);
++	return 0;
++}
++
++static long wpcm450_vcd_ioctl(struct file *file, unsigned int cmd,
++			      unsigned long arg)
++{
++	struct wpcm450_vcd_ctx *ctx = file_to_ctx(file);
++	struct wpcm450_vcd *vcd = ctx->vcd;
++	void __user *uarg = (void __user *)arg;
++
++	switch (cmd) {
++	case VCD_IOC_GET_INFO: {
++		struct wpcm450_vcd_info info;
++
++		if (mutex_lock_interruptible(&vcd->lock))
++			return -ERESTARTSYS;
++		wpcm450_vcd_read_timing(vcd, &info);
++		mutex_unlock(&vcd->lock);
++		if (copy_to_user(uarg, &info, sizeof(info)))
++			return -EFAULT;
++		return 0;
++	}
++	case VCD_IOC_CAPTURE: {
++		struct wpcm450_vcd_cap cap;
++		struct wpcm450_vcd_info info;
++		struct wpcm450_vcd_ctx *iter;
++		bool reuse;
++		long ret;
++
++		if (copy_from_user(&cap, uarg, sizeof(cap)))
++			return -EFAULT;
++
++		if (mutex_lock_interruptible(&vcd->lock))
++			return -ERESTARTSYS;
++
++		reuse = vcd->cap_valid && cap.compare && !ctx->full_dirty &&
++			time_before(jiffies,
++				    vcd->last_cap_jiffies + msecs_to_jiffies(VCD_REUSE_MS));
++		if (!reuse) {
++			size_t frame_bytes;
++			u32 lp_reg, mode, cmd_op;
++			bool res_changed, do_hw_compare;
++
++			wpcm450_vcd_read_timing(vcd, &info);
++			if (!info.signal_ok ||
++			    (size_t)info.stride * info.height > vcd->fb_size) {
++				vcd->last_w = 0;
++				vcd->last_h = 0;
++				vcd->last_dispst = 0;
++				vcd->cap_valid = false;
++				list_for_each_entry(iter, &vcd->ctx_list, node)
++					iter->full_dirty = true;
++				cap.status = 0;
++				cap.width = 0;
++				cap.height = 0;
++				cap.stride = 0;
++				mutex_unlock(&vcd->lock);
++				if (copy_to_user(uarg, &cap, sizeof(cap)))
++					return -EFAULT;
++				return 0;
++			}
++
++			res_changed = (info.width != vcd->last_w ||
++				       info.height != vcd->last_h ||
++				       info.dispst != vcd->last_dispst);
++			if (res_changed) {
++				wpcm450_vcd_reset_sm(vcd);
++				vcd->last_w = info.width;
++				vcd->last_h = info.height;
++				vcd->last_dispst = info.dispst;
++				vcd->cap_valid = false;
++				list_for_each_entry(iter, &vcd->ctx_list, node)
++					iter->full_dirty = true;
++			}
++
++			frame_bytes = (size_t)info.stride * info.height;
++			do_hw_compare = vcd->cap_valid && !res_changed;
++
++			writel((u32)vcd->fb_dma, vcd->vcd_base + VCD_FBA_ADR);
++			writel(0, vcd->vcd_base + VCD_FBB_ADR);
++			lp_reg = (info.stride & 0xffff) |
++				 ((info.stride & 0xffff) << 16);
++			writel(lp_reg, vcd->vcd_base + VCD_FB_LP);
++			writel(((info.width & 0x7ff) << 16) |
++			       (info.height & 0x7ff),
++			       vcd->vcd_base + VCD_CAP_RES);
++
++			mode = VCD_MODE_VCDE | VCD_MODE_CM565 |
++			       VCD_MODE_IDBC | VCD_MODE_COLOR_NORM;
++			if (!(info.dispst & GFXI_DISPST_MGAMODE) ||
++			    info.width >= 1024)
++				mode |= VCD_MODE_KVM_BW_SET;
++			writel(mode, vcd->vcd_base + VCD_MODE);
++
++			writel(0xffffffff, vcd->vcd_base + VCD_STAT);
++			vcd->done = false;
++			vcd->last_stat = 0;
++
++			cmd_op = do_hw_compare ? VCD_CMD_OP_COMPARE : 0;
++			writel(cmd_op, vcd->vcd_base + VCD_CMD);
++			writel(VCD_INTE_DONE_IFOR, vcd->vcd_base + VCD_INTE);
++
++			if (!do_hw_compare)
++				dma_sync_single_for_device(vcd->dev, vcd->fb_dma,
++							   frame_bytes,
++							   DMA_FROM_DEVICE);
++			writel(cmd_op | VCD_CMD_GO, vcd->vcd_base + VCD_CMD);
++
++			ret = wait_event_interruptible_timeout(
++				vcd->wq, vcd->done, msecs_to_jiffies(500));
++			if (ret <= 0) {
++				wpcm450_vcd_reset_sm(vcd);
++				vcd->cap_valid = false;
++				list_for_each_entry(iter, &vcd->ctx_list, node)
++					iter->full_dirty = true;
++				cap.status = 0;
++				cap.width = info.width;
++				cap.height = info.height;
++				cap.stride = info.stride;
++				mutex_unlock(&vcd->lock);
++				if (copy_to_user(uarg, &cap, sizeof(cap)))
++					return -EFAULT;
++				return 0;
++			}
++
++			if (do_hw_compare) {
++				u8 hw_diff[VCD_DIFF_SIZE];
++				u32 min_y = 0, max_y = 0, i;
++
++				wpcm450_vcd_read_hw_diff(vcd, info.width,
++							 info.height, hw_diff,
++							 &min_y, &max_y);
++				if (max_y > min_y) {
++					size_t off = (size_t)min_y * info.stride;
++					size_t len = (size_t)(max_y - min_y) * info.stride;
++
++					dma_sync_single_for_cpu(vcd->dev,
++								vcd->fb_dma + off,
++								len,
++								DMA_FROM_DEVICE);
++					list_for_each_entry(iter, &vcd->ctx_list, node) {
++						if (iter->full_dirty)
++							continue;
++						for (i = 0; i < VCD_DIFF_SIZE; i++)
++							iter->sw_diff[i] |= hw_diff[i];
++					}
++				}
++			} else {
++				dma_sync_single_for_cpu(vcd->dev, vcd->fb_dma,
++							frame_bytes,
++							DMA_FROM_DEVICE);
++				list_for_each_entry(iter, &vcd->ctx_list, node)
++					iter->full_dirty = true;
++			}
++
++			vcd->cur_w = info.width;
++			vcd->cur_h = info.height;
++			vcd->cur_stride = info.stride;
++			vcd->cur_status = vcd->last_stat;
++			vcd->last_cap_jiffies = jiffies;
++			vcd->cap_valid = true;
++		}
++
++		if (!cap.compare || ctx->full_dirty) {
++			wpcm450_vcd_mark_all_dirty(ctx->sw_diff, vcd->cur_w,
++						   vcd->cur_h);
++			ctx->full_dirty = false;
++		}
++
++		cap.status = vcd->cur_status;
++		cap.width = vcd->cur_w;
++		cap.height = vcd->cur_h;
++		cap.stride = vcd->cur_stride;
++		cap.reserved = 0;
++
++		mutex_unlock(&vcd->lock);
++
++		if (copy_to_user(uarg, &cap, sizeof(cap)))
++			return -EFAULT;
++		return 0;
++	}
++	case VCD_IOC_GET_DIFF: {
++		struct wpcm450_vcd_diff diff;
++
++		if (mutex_lock_interruptible(&vcd->lock))
++			return -ERESTARTSYS;
++		if (ctx->full_dirty && vcd->cap_valid) {
++			wpcm450_vcd_mark_all_dirty(diff.bytes, vcd->cur_w,
++						   vcd->cur_h);
++			ctx->full_dirty = false;
++		} else {
++			memcpy(diff.bytes, ctx->sw_diff, VCD_DIFF_SIZE);
++		}
++		memset(ctx->sw_diff, 0, VCD_DIFF_SIZE);
++		mutex_unlock(&vcd->lock);
++		if (copy_to_user(uarg, &diff, sizeof(diff)))
++			return -EFAULT;
++		return 0;
++	}
++	default:
++		return -ENOTTY;
++	}
++}
++
++static const struct file_operations wpcm450_vcd_fops = {
++	.owner = THIS_MODULE,
++	.open = wpcm450_vcd_open,
++	.release = wpcm450_vcd_release,
++	.read = wpcm450_vcd_read,
++	.unlocked_ioctl = wpcm450_vcd_ioctl,
++	.mmap = wpcm450_vcd_mmap,
++	.llseek = noop_llseek,
++};
++
++static int wpcm450_vcd_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct wpcm450_vcd *vcd;
++	struct regmap *gcr;
++	u32 r8, rc;
++	int irq, ret;
++
++	vcd = devm_kzalloc(dev, sizeof(*vcd), GFP_KERNEL);
++	if (!vcd)
++		return -ENOMEM;
++
++	vcd->dev = dev;
++	mutex_init(&vcd->lock);
++	INIT_LIST_HEAD(&vcd->ctx_list);
++	init_waitqueue_head(&vcd->wq);
++	platform_set_drvdata(pdev, vcd);
++
++	vcd->vcd_base = devm_platform_ioremap_resource(pdev, 0);
++	if (IS_ERR(vcd->vcd_base))
++		return PTR_ERR(vcd->vcd_base);
++
++	vcd->diff_base = devm_platform_ioremap_resource(pdev, 1);
++	if (IS_ERR(vcd->diff_base))
++		return PTR_ERR(vcd->diff_base);
++
++	vcd->gfxi_base = devm_platform_ioremap_resource(pdev, 2);
++	if (IS_ERR(vcd->gfxi_base))
++		return PTR_ERR(vcd->gfxi_base);
++
++	irq = platform_get_irq(pdev, 0);
++	if (irq < 0)
++		return irq;
++
++	gcr = syscon_regmap_lookup_by_compatible("nuvoton,wpcm450-gcr");
++	if (!IS_ERR(gcr)) {
++		regmap_read(gcr, 0x00, &vcd->pdid);
++		/* Ensure physical VGA DAC & GFX interface stay enabled alongside VCD */
++		regmap_update_bits(gcr, 0x0c, BIT(27), 0);
++		regmap_update_bits(gcr, 0x3c, 0x300, 0);
++		if ((vcd->pdid >> 24) >= 8)
++			regmap_update_bits(gcr, 0x60, 0x60, 0x60);
++	}
++
++	/* Verify VCD engine presence using vcddev.ko writable-mask signature */
++	writel(0xffffffff, vcd->vcd_base + VCD_FB_LP);
++	writel(0xffffffff, vcd->vcd_base + VCD_CAP_RES);
++	r8 = readl(vcd->vcd_base + VCD_FB_LP);
++	rc = readl(vcd->vcd_base + VCD_CAP_RES);
++	if (r8 != 0xfe00fe00 || rc != 0x07ff07ff) {
++		dev_err(dev, "VCD signature mismatch: +08=%08x +0c=%08x\n",
++			r8, rc);
++		return -ENODEV;
++	}
++
++	wpcm450_vcd_reset_sm(vcd);
++
++	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
++	if (ret)
++		return ret;
++
++	vcd->fb_size = VCD_FB_ALLOC_MAX;
++	vcd->fb_virt = dma_alloc_noncoherent(dev, vcd->fb_size, &vcd->fb_dma,
++					     DMA_FROM_DEVICE, GFP_KERNEL);
++	if (!vcd->fb_virt) {
++		vcd->fb_size = VCD_FB_ALLOC_MID;
++		vcd->fb_virt = dma_alloc_noncoherent(dev, vcd->fb_size,
++						     &vcd->fb_dma,
++						     DMA_FROM_DEVICE,
++						     GFP_KERNEL);
++	}
++	if (!vcd->fb_virt) {
++		vcd->fb_size = VCD_FB_ALLOC_FALLBACK;
++		vcd->fb_virt = dma_alloc_noncoherent(dev, vcd->fb_size,
++						     &vcd->fb_dma,
++						     DMA_FROM_DEVICE,
++						     GFP_KERNEL);
++		if (!vcd->fb_virt) {
++			dev_err(dev, "failed to allocate VCD DMA buffer\n");
++			return -ENOMEM;
++		}
++	}
++	ret = devm_request_irq(dev, irq, wpcm450_vcd_irq, 0, "wpcm450-vcd",
++			       vcd);
++	if (ret)
++		goto err_free_fb;
++
++	vcd->misc.minor = MISC_DYNAMIC_MINOR;
++	vcd->misc.name = "vcd0";
++	vcd->misc.fops = &wpcm450_vcd_fops;
++	vcd->misc.parent = dev;
++	ret = misc_register(&vcd->misc);
++	if (ret)
++		goto err_free_fb;
++
++	dev_info(dev, "WPCM450 VCD registered (/dev/vcd0, pdid=%08x, fb=%zu KiB @ %pad, irq=%d)\n",
++		 vcd->pdid, vcd->fb_size >> 10, &vcd->fb_dma, irq);
++	return 0;
++
++err_free_fb:
++	dma_free_noncoherent(dev, vcd->fb_size, vcd->fb_virt, vcd->fb_dma,
++			     DMA_FROM_DEVICE);
++	return ret;
++}
++
++static int wpcm450_vcd_remove(struct platform_device *pdev)
++{
++	struct wpcm450_vcd *vcd = platform_get_drvdata(pdev);
++
++	writel(0, vcd->vcd_base + VCD_INTE);
++	misc_deregister(&vcd->misc);
++	dma_free_noncoherent(vcd->dev, vcd->fb_size, vcd->fb_virt, vcd->fb_dma,
++			     DMA_FROM_DEVICE);
++	return 0;
++}
++
++static const struct of_device_id wpcm450_vcd_dt_match[] = {
++	{ .compatible = "nuvoton,wpcm450-vcd" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, wpcm450_vcd_dt_match);
++
++static struct platform_driver wpcm450_vcd_driver = {
++	.probe = wpcm450_vcd_probe,
++	.remove = wpcm450_vcd_remove,
++	.driver = {
++		.name = "wpcm450-vcd",
++		.of_match_table = wpcm450_vcd_dt_match,
++	},
++};
++module_platform_driver(wpcm450_vcd_driver);
++
++MODULE_DESCRIPTION("Nuvoton WPCM450 VCD + GFXI KVM driver");
++MODULE_LICENSE("GPL");
+-- 
+2.53.0

@@ -1,0 +1,29 @@
+#!/bin/sh
+set -e
+
+PATH="/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+export PATH
+
+case "$1" in
+  start)
+    printf "Starting host SOL bridge (ttyS1 @ 115200)... "
+    if command -v devmem >/dev/null 2>&1; then
+      cur=$(devmem 0xb0000038 32 2>/dev/null || echo "0")
+      devmem 0xb0000038 32 "$(printf '0x%08x' $(((cur & ~3) | 2)))" >/dev/null 2>&1 || true
+    fi
+    if [ -c /dev/ttyS1 ] && command -v ser2net >/dev/null 2>&1; then
+      ser2net -c /etc/ser2net.yaml -P /var/run/ser2net.pid
+      echo "OK"
+    else
+      echo "skipped (/dev/ttyS1 or ser2net missing)"
+    fi
+    ;;
+  stop)
+    [ -f /var/run/ser2net.pid ] && kill "$(cat /var/run/ser2net.pid)" 2>/dev/null || true
+    rm -f /var/run/ser2net.pid
+    ;;
+  restart)
+    "$0" stop
+    "$0" start
+    ;;
+esac

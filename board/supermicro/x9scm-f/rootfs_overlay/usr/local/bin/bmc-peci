@@ -1,0 +1,71 @@
+#!/bin/sh
+set -e
+
+find_peci_hwmon() {
+  for d in /sys/class/hwmon/hwmon*; do
+    [ -f "$d/name" ] || continue
+    case "$(cat "$d/name")" in
+      *peci*|*cputemp*|*dimmtemp*)
+        echo "$d"
+        ;;
+    esac
+  done
+}
+
+find_nct_peci() {
+  for d in /sys/class/hwmon/hwmon*; do
+    [ -f "$d/name" ] || continue
+    case "$(cat "$d/name")" in
+      nct677*)
+        [ -r "$d/temp7_input" ] || continue
+        tv=$(cat "$d/temp7_input" 2>/dev/null || echo 0)
+        if [ -n "$tv" ] && [ "$tv" -gt 0 ] 2>/dev/null && [ "$tv" -lt 125000 ] 2>/dev/null; then
+          echo "$d:$tv"
+          return 0
+        fi
+        ;;
+    esac
+  done
+  return 1
+}
+
+case "${1:-status}" in
+  status)
+    if [ -d /sys/bus/peci/devices ]; then
+      echo "PECI controller:"
+      ls -1 /sys/bus/peci/devices 2>/dev/null || echo "  (none)"
+    fi
+    nct=$(find_nct_peci || true)
+    if [ -n "$nct" ]; then
+      mv="${nct##*:}"
+      awk -v mv="$mv" 'BEGIN { printf "NCT6776F Bank 7 PECI Agent 0: alive (+%.1f C)\n", mv / 1000.0 }'
+    else
+      echo "NCT6776F PECI Agent 0: idle (host off or inactive)"
+    fi
+    ;;
+  temp)
+    found=0
+    for d in $(find_peci_hwmon); do
+      found=1
+      echo "=== $(cat "$d/name") ($d) ==="
+      for f in "$d"/temp*_label "$d"/temp*_input; do
+        [ -f "$f" ] || continue
+        printf "  %s: %s\n" "$(basename "$f")" "$(cat "$f")"
+      done
+    done
+    if [ "$found" = "0" ]; then
+      nct=$(find_nct_peci || true)
+      if [ -n "$nct" ]; then
+        found=1
+        d="${nct%%:*}"
+        mv="${nct##*:}"
+        awk -v mv="$mv" -v d="$d" 'BEGIN { printf "PECI Agent 0 (%s/temp7_input): +%.1f C (%d mC)\n", d, mv / 1000.0, mv }'
+      fi
+    fi
+    [ "$found" = "1" ] || echo "No PECI temperature available (host powered off or PECI idle)"
+    ;;
+  *)
+    echo "Usage: $0 {status|temp}" >&2
+    exit 2
+    ;;
+esac

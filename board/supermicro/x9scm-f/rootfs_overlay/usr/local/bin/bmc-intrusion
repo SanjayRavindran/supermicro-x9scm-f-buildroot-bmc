@@ -1,0 +1,47 @@
+#!/bin/sh
+set -e
+
+find_intrusion_sysfs() {
+  for p in /sys/class/hwmon/hwmon*/intrusion0_alarm; do
+    [ -e "$p" ] && { echo "$p"; return 0; }
+  done
+  return 1
+}
+
+alarm_node=$(find_intrusion_sysfs || true)
+
+case "${1:-status}" in
+  status)
+    if [ -n "$alarm_node" ]; then
+      val=$(cat "$alarm_node")
+      [ "$val" = "0" ] && echo "OK (clear)" || echo "ALERT (chassis opened, raw=$val)"
+    elif command -v i2cget >/dev/null 2>&1 && [ -c /dev/i2c-2 ]; then
+      # NCT6776F Bank 0 reg 0x42 bit 4 (CASEOPEN)
+      i2cset -y 2 0x2c 0x4e 0x00 >/dev/null 2>&1 || true
+      raw=$(i2cget -y 2 0x2c 0x42 2>/dev/null || echo "0x00")
+      [ $((raw & 0x10)) -eq 0 ] && echo "OK (clear)" || echo "ALERT (chassis opened, raw=$raw)"
+    else
+      echo "unknown (nct6775 hwmon and /dev/i2c-2 unavailable)" >&2
+      exit 1
+    fi
+    ;;
+  rearm)
+    if [ -n "$alarm_node" ]; then
+      echo 0 > "$alarm_node"
+    elif command -v i2cset >/dev/null 2>&1 && [ -c /dev/i2c-2 ]; then
+      # NCT6776F Bank 0 reg 0x42 clear bit 4 (or Bank 0 reg 0x46 bit 7 CASEOPEN clear)
+      i2cset -y 2 0x2c 0x4e 0x00
+      cur=$(i2cget -y 2 0x2c 0x42)
+      i2cset -y 2 0x2c 0x42 $((cur & ~0x10))
+    else
+      echo "No intrusion control interface available" >&2
+      exit 1
+    fi
+    command -v bmc-sel >/dev/null 2>&1 && bmc-sel add INFO "Chassis Intru" "Chassis intrusion alarm cleared" || true
+    echo "Chassis intrusion alarm re-armed"
+    ;;
+  *)
+    echo "Usage: $0 {status|rearm}" >&2
+    exit 2
+    ;;
+esac

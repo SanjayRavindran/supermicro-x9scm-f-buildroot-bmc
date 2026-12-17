@@ -1,0 +1,2353 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>buildroot-bmc | Supermicro X9SCM-F Console</title>
+  <style>
+    :root {
+      --bg: #080d1a;
+      --panel: #11192e;
+      --panel2: #17223b;
+      --border: #283857;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --btn: #0284c7;
+      --ok: #22c55e;
+      --ok-bg: #14532d;
+      --warn: #d97706;
+      --danger: #dc2626;
+      --sec: #334155;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 13px;
+      line-height: 1.4;
+    }
+    .wrap { max-width: 1600px; margin: 0 auto; padding: 0.65rem 0.9rem 1.4rem; }
+
+    /* Top Bar */
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 0.55rem 0.85rem;
+      margin-bottom: 0.55rem;
+    }
+    .brand { display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap; }
+    .brand h1 { margin: 0; font-size: 1.02rem; color: var(--accent); letter-spacing: 0.01em; }
+    .sub { color: var(--muted); font-size: 0.78rem; }
+    .pills { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.32rem;
+      background: #0c1324;
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 0.2rem 0.58rem;
+      font-size: 0.76rem;
+      color: var(--text);
+      white-space: nowrap;
+    }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); display: inline-block; }
+    .dot.on { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+    .dot.off { background: #ef4444; }
+    .dot.hdd-busy { background: #f59e0b; box-shadow: 0 0 9px #f59e0b; animation: hddBlink 0.28s infinite alternate; }
+    @keyframes hddBlink { from { opacity: 1; transform: scale(1.1); } to { opacity: 0.35; transform: scale(0.95); } }
+    .pill.on { background: var(--ok-bg); border-color: #166534; color: #86efac; font-weight: 700; }
+    .pill.off { background: #450a0a; border-color: #7f1d1d; color: #fca5a5; font-weight: 700; }
+
+    /* Top-Level View Switcher */
+    .nav-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.4rem;
+      margin-bottom: 0.65rem;
+    }
+    .nav-btn {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      color: #cbd5e1;
+      border-radius: 8px;
+      padding: 0.44rem 0.85rem;
+      font-size: 0.82rem;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .nav-btn.active {
+      background: #0369a1;
+      border-color: var(--accent);
+      color: #fff;
+      box-shadow: 0 0 0 1px rgba(56,189,248,0.3);
+    }
+    .view-pane { display: none; }
+    .view-pane.active { display: block; }
+
+    /* Buttons & Inputs */
+    button, a.btn {
+      border: 0;
+      border-radius: 6px;
+      padding: 0.38rem 0.66rem;
+      font-size: 0.78rem;
+      font-weight: 600;
+      cursor: pointer;
+      background: var(--btn);
+      color: #fff;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.28rem;
+      transition: filter 0.12s ease;
+    }
+    button:hover, a.btn:hover { filter: brightness(1.12); }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    button.sec, a.btn.sec { background: var(--sec); color: #e2e8f0; }
+    button.warn { background: var(--warn); }
+    button.danger { background: var(--danger); }
+    button.ok { background: #15803d; }
+    button.active { outline: 2px solid var(--accent); background: #0369a1; }
+    button.sm { padding: 0.25rem 0.5rem; font-size: 0.73rem; }
+    input, select {
+      background: #0a1020;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 0.33rem 0.5rem;
+      color: var(--text);
+      font-size: 0.78rem;
+      min-width: 0;
+    }
+    input[type="range"] { padding: 0; accent-color: var(--accent); }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.75rem; color: #cbd5e1; }
+
+    /* Cards & Layouts */
+    .top-deck {
+      display: flex;
+      flex-direction: column;
+      gap: 0.7rem;
+      margin-bottom: 0.7rem;
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 0.7rem;
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+    .card-hdr {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.4rem;
+      margin-bottom: 0.5rem;
+      padding-bottom: 0.4rem;
+      border-bottom: 1px solid #22304a;
+    }
+    .card-hdr h2 { margin: 0; font-size: 0.9rem; color: #7dd3fc; font-weight: 700; }
+    .kvm-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.32rem; margin-bottom: 0.45rem; }
+    .kvm-stage-wrap { display: flex; justify-content: center; width: 100%; }
+    .kvm-stage {
+      width: 100%;
+      max-width: 100%;
+      min-width: 320px;
+      background: #020617;
+      border: 1px solid #1e293b;
+      border-radius: 8px;
+      display: flex;
+      align-items: flex-start;
+      justify-content: flex-start;
+      height: 560px;
+      min-height: 260px;
+      max-height: 88vh;
+      resize: both;
+      overflow: auto;
+      padding: 6px;
+      position: relative;
+    }
+    .kvm-stage:fullscreen { width: 100vw !important; height: 100vh !important; max-height: 100vh; resize: none; }
+    #kvmCanvas {
+      background: #000;
+      border: 2px solid #1e293b;
+      border-radius: 4px;
+      cursor: crosshair;
+      outline: none;
+      display: block;
+      margin: auto;
+      flex: 0 0 auto;
+    }
+    #kvmCanvas:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.25); }
+    .kvm-hint {
+      margin-top: 0.38rem;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 0.45rem;
+      color: var(--muted);
+      font-size: 0.73rem;
+    }
+
+    /* Control Deck Tabs */
+    .deck-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.55rem; margin-bottom: 0.55rem; }
+    .tabs { display: flex; flex-wrap: wrap; gap: 0.35rem; margin: 0; }
+    .tab-btn { background: #1a2642; color: #cbd5e1; border: 1px solid var(--border); padding: 0.35rem 0.68rem; font-size: 0.77rem; }
+    .tab-btn.active { background: #0369a1; color: #fff; border-color: var(--accent); outline: none; }
+    .tab-pane { display: none; gap: 0.65rem; align-items: start; }
+    .tab-pane.active { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .tab-pane.active.cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .tab-pane.active.cols-1 { grid-template-columns: minmax(0, 1fr); }
+
+    .ctrl-box {
+      background: var(--panel2);
+      border: 1px solid #253452;
+      border-radius: 8px;
+      padding: 0.58rem 0.68rem;
+    }
+    .ctrl-title {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 0.42rem;
+      font-size: 0.78rem;
+      font-weight: 700;
+      color: #bae6fd;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .btn-row { display: flex; flex-wrap: wrap; gap: 0.32rem; align-items: center; }
+    .input-row { display: flex; gap: 0.32rem; margin-top: 0.38rem; align-items: center; }
+    .input-row input, .input-row select { flex: 1; }
+    .toast {
+      background: #091020;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 0.32rem 0.6rem;
+      font-size: 0.76rem;
+      color: #a5f3fc;
+      min-height: 1.75rem;
+      display: flex;
+      align-items: center;
+      overflow-wrap: anywhere;
+      margin: 0;
+      flex: 1 1 260px;
+    }
+    .meta-line { font-size: 0.73rem; color: var(--muted); margin-top: 0.32rem; overflow-wrap: anywhere; }
+    .kv-form { display: grid; grid-template-columns: 1fr auto; gap: 0.38rem 0.5rem; align-items: center; font-size: 0.78rem; }
+    .kv-form.grid2 { grid-template-columns: repeat(4, minmax(0, auto)); gap: 0.45rem 0.75rem; }
+    .kv-form select, .kv-form input { width: 155px; }
+
+    /* Telemetry Grid */
+    .telemetry-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.7rem; }
+    .two-col { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.7rem; margin-bottom: 0.7rem; }
+    .metric-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.38rem; margin-bottom: 0.45rem; }
+    .metric {
+      background: #0d1527;
+      border: 1px solid #22304a;
+      border-radius: 7px;
+      padding: 0.38rem 0.52rem;
+    }
+    .metric .lbl { font-size: 0.71rem; color: var(--muted); display: flex; justify-content: space-between; }
+    .metric .val { font-size: 0.94rem; font-weight: 700; color: #f8fafc; margin-top: 0.08rem; }
+    .metric .val.warn { color: #fbbf24; }
+    .metric .val.crit { color: #f87171; }
+    .metric .val.ok { color: #86efac; }
+    .bar { height: 4px; background: #1e293b; border-radius: 999px; margin-top: 0.22rem; overflow: hidden; }
+    .bar > i { display: block; height: 100%; background: var(--accent); }
+
+    table { width: 100%; border-collapse: collapse; font-size: 0.76rem; }
+    th, td { text-align: left; padding: 0.25rem 0.35rem; border-bottom: 1px solid #1e293b; }
+    th { color: var(--muted); font-weight: 600; }
+    td.num { font-family: ui-monospace, monospace; text-align: right; color: #e2e8f0; }
+
+    .badge-list { display: flex; flex-wrap: wrap; gap: 0.3rem; margin-bottom: 0.45rem; }
+    .tag {
+      background: #0d1527;
+      border: 1px solid #253452;
+      border-radius: 6px;
+      padding: 0.16rem 0.42rem;
+      font-size: 0.72rem;
+      color: #cbd5e1;
+      display: inline-block;
+    }
+    .tag.hi { border-color: #166534; background: #052e16; color: #86efac; }
+    .tag.busy { border-color: #b45309; background: #451a03; color: #fcd34d; }
+    .tag.err { border-color: #991b1b; background: #450a0a; color: #fca5a5; }
+    .tag.lo { border-color: #475569; color: #94a3b8; }
+
+    pre {
+      background: #091020;
+      border: 1px solid #1e293b;
+      border-radius: 6px;
+      padding: 0.45rem;
+      margin: 0.32rem 0 0;
+      font-size: 0.72rem;
+      overflow: auto;
+      max-height: 185px;
+      color: #cbd5e1;
+      white-space: pre-wrap;
+    }
+    details summary { cursor: pointer; color: var(--muted); font-size: 0.74rem; margin-top: 0.32rem; }
+
+    /* Web SOL Terminal */
+    #solScreen {
+      background: #020617;
+      border: 2px solid #1e293b;
+      border-radius: 8px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+      font-size: 13px;
+      line-height: 1.38;
+      color: #e2e8f0;
+      padding: 0.65rem 0.8rem;
+      height: 540px;
+      overflow: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+      outline: none;
+    }
+    #solScreen:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(56,189,248,0.25); }
+
+    /* GPIO Matrix */
+    .gpio-bank-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.55rem; margin-top: 0.5rem; }
+    .gpio-bank-card { background: #0c1324; border: 1px solid #22304a; border-radius: 7px; padding: 0.45rem 0.55rem; }
+    .bit-row { display: grid; grid-template-columns: repeat(16, minmax(0, 1fr)); gap: 2px; margin-top: 0.32rem; }
+    .bit-cell {
+      text-align: center;
+      padding: 0.16rem 0;
+      border-radius: 3px;
+      font-size: 0.66rem;
+      font-family: ui-monospace, monospace;
+      border: 1px solid #253452;
+      background: #091020;
+      color: #94a3b8;
+    }
+    .bit-cell.hi { background: #052e16; border-color: #16a34a; color: #86efac; font-weight: 700; }
+    .bit-cell.out { box-shadow: inset 0 -2px 0 #38bdf8; }
+
+    /* Architecture SVG Canvas */
+    .arch-viewport {
+      background: #040914;
+      border: 1px solid #1e293b;
+      border-radius: 8px;
+      overflow: auto;
+      min-height: 540px;
+      max-height: 780px;
+      padding: 0.6rem;
+      display: flex;
+      justify-content: flex-start;
+      align-items: flex-start;
+    }
+    #archSvgHost { margin: 0 auto; flex: 0 0 auto; }
+    .arch-svg { display: block; }
+
+    @media (max-width: 1180px) {
+      .telemetry-grid, .gpio-bank-grid, .tab-pane.active { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .kv-form.grid2 { grid-template-columns: 1fr auto; }
+    }
+    @media (max-width: 760px) {
+      .telemetry-grid, .two-col, .gpio-bank-grid, .tab-pane.active, .tab-pane.active.cols-2 { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <!-- HEADER -->
+    <header class="topbar">
+      <div class="brand">
+        <h1>buildroot-bmc</h1>
+        <span class="sub">Supermicro X9SCM-F (WPCM450 + Coreboot)</span>
+        <span id="pwrPill" class="pill off"><i class="dot off" id="pwrDot"></i> <span id="pwrTxt">...</span></span>
+        <span id="hddPill" class="pill"><i class="dot" id="hddDot"></i> <span id="hddTxt">HDD: -</span></span>
+        <span class="pill">POST <code id="postTxt">-</code></span>
+        <span class="pill" id="kvmPill">KVM: connecting</span>
+        <span class="pill" id="glPill">-</span>
+        <span class="pill" id="resPill">-</span>
+        <span class="pill" id="fpsPill">0 fps</span>
+        <span class="pill" id="bwPill">0 KB/s</span>
+      </div>
+      <div class="pills">
+        <span class="pill">IP <code id="ipTxt">-</code></span>
+        <span class="pill">RAM <code id="memTxt">-</code></span>
+        <span class="pill">Load <code id="loadTxt">-</code></span>
+        <button class="sm sec" id="pollBtn" onclick="togglePoll()">Pause Poll</button>
+        <button class="sm sec" onclick="refreshStatus()">Sync Now</button>
+      </div>
+    </header>
+
+    <!-- TOP-LEVEL PAGE NAVIGATION -->
+    <nav class="nav-tabs">
+      <button class="nav-btn active" onclick="switchView('kvm', this)">Console &amp; KVM</button>
+      <button class="nav-btn" onclick="switchView('sol', this)">SOL Terminal</button>
+      <button class="nav-btn" onclick="switchView('gpio', this)">GPIO &amp; BMC Telemetry</button>
+      <button class="nav-btn" onclick="switchView('arch', this)">Hardware Architecture</button>
+    </nav>
+
+    <!-- VIEW 1: CONSOLE & KVM + TELEMETRY -->
+    <div class="view-pane active" id="view-kvm">
+      <section class="top-deck">
+        <!-- Left: WebGL2 RLE555 KVM -->
+        <div class="card">
+          <div class="card-hdr">
+            <h2>Live Host Video (VGA / VCD + USB HID)</h2>
+            <div class="btn-row">
+              <button class="sm sec" onclick="reconnectKvm()">Reconnect</button>
+              <button class="sm sec" onclick="requestUpdate(false)">Full Refresh</button>
+              <button class="sm sec" id="scaleBtn" onclick="cycleScale()" title="Cycle Fit / Fill HxV / 1:1">Scale: Fit</button>
+              <button class="sm sec" onclick="stepZoom(-10)" title="Zoom out">-</button>
+              <input type="range" id="zoomSlider" min="50" max="200" step="5" value="100" style="width:76px" oninput="setCustomZoom(this.value)" title="Video Zoom %" />
+              <button class="sm sec" onclick="stepZoom(10)" title="Zoom in">+</button>
+              <code id="zoomPctTxt" style="min-width:36px;text-align:right">100%</code>
+              <button class="sm sec" onclick="setStagePreset('s')" title="Compact 420px stage">S</button>
+              <button class="sm sec" onclick="setStagePreset('m')" title="Default 560px full-width stage">M</button>
+              <button class="sm sec" onclick="setStagePreset('l')" title="Tall 760px full-width stage">L</button>
+              <button class="sm sec" id="filterBtn" onclick="toggleFilter()">Filter: Sharp</button>
+              <button class="sm sec" onclick="releaseAllKeys()" title="Release all held modifier/key states">Release Keys</button>
+              <button class="sm sec" onclick="toggleFullscreen()">Fullscreen</button>
+              <a class="btn sm sec" href="/kvm.html" target="_blank">Pop-out</a>
+            </div>
+          </div>
+          <div class="kvm-toolbar">
+            <button class="sm warn" onclick="sendCAD()">Ctrl+Alt+Del</button>
+            <button class="sm sec" onclick="sendCtrlC()">Ctrl+C</button>
+            <button class="sm sec" onclick="sendKeyPulse(0xff0d, 'enter')">Enter</button>
+            <button class="sm sec" onclick="sendKeyPulse(0xffff, 'del')">Del</button>
+            <button class="sm sec" onclick="sendKeyPulse(0xffbf, 'f2')">F2</button>
+            <button class="sm sec" onclick="sendKeyPulse(0xffc8, 'f11')">F11</button>
+            <button class="sm sec" onclick="sendKeyPulse(0xffc9, 'f12')">F12</button>
+            <button class="sm sec" onclick="sendKeyPulse(0xff1b, 'esc')">Esc</button>
+            <button class="sm sec" onclick="sendAltTab()">Alt+Tab</button>
+            <span class="sub" id="kvmFocusTxt" style="margin-left:auto">Click canvas to capture keys &amp; mouse</span>
+          </div>
+          <div class="kvm-stage-wrap">
+            <div class="kvm-stage" id="kvmStage">
+              <canvas id="kvmCanvas" width="640" height="360" tabindex="0"></canvas>
+            </div>
+          </div>
+          <div class="kvm-hint">
+            <span>Drag bottom-right corner of frame to resize H &times; V (or use S / M / L / Scale) · <code>RGB555 + RLE555 :5901</code></span>
+            <span id="hostAgentPill">Host Agent: waiting...</span>
+          </div>
+        </div>
+
+        <!-- Bottom of Top Deck: Full-Width Tabbed Management Control Deck -->
+        <div class="card">
+          <div class="card-hdr">
+            <h2>Management Control Deck</h2>
+            <span class="sub">SoC: <code>WPCM450R</code></span>
+          </div>
+          <div class="deck-bar">
+            <div class="tabs">
+              <button class="tab-btn active" onclick="switchTab('pwr', this)">Power &amp; Fans</button>
+              <button class="tab-btn" onclick="switchTab('iso', this)">Virtual Media</button>
+              <button class="tab-btn" onclick="switchTab('bioscfg', this)">Coreboot Config</button>
+              <button class="tab-btn" onclick="switchTab('bmccfg', this)">BMC Settings</button>
+              <button class="tab-btn" onclick="switchTab('fw', this)">BMC Firmware</button>
+            </div>
+            <div class="toast" id="actionToast">Ready.</div>
+          </div>
+
+          <!-- TAB 1: POWER & FANS -->
+          <div class="tab-pane active" id="tab-pwr">
+            <div class="ctrl-box">
+              <div class="ctrl-title"><span>Chassis Power &amp; UID</span><span id="uidStateTxt" style="color:var(--muted)">UID: -</span></div>
+              <div class="btn-row">
+                <button class="ok" onclick="apiPost('power','on',false)">Power On</button>
+                <button class="sec" onclick="apiPost('power','soft-off',true)">Soft Off</button>
+                <button class="danger" onclick="apiPost('power','force-off',true)">Force Off</button>
+                <button class="warn" onclick="apiPost('power','reset',true)">Hard Reset</button>
+                <button class="danger" onclick="apiPost('power','cycle',true)">Cycle</button>
+                <button class="warn" onclick="apiPost('power','nmi',true)">NMI</button>
+              </div>
+              <div class="btn-row" style="margin-top:0.4rem">
+                <button class="sm sec" onclick="apiPost('power','uid-on',false)">UID On</button>
+                <button class="sm sec" onclick="apiPost('power','uid-blink',false)">UID Blink</button>
+                <button class="sm sec" onclick="apiPost('power','uid-off',false)">UID Off</button>
+                <select id="pwrPolicySel" style="margin-left:auto" onchange="setPowerPolicy()">
+                  <option value="always-off">Policy: always-off</option>
+                  <option value="always-on">Policy: always-on</option>
+                  <option value="restore">Policy: restore</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="ctrl-box">
+              <div class="ctrl-title"><span>Cooling &amp; Fan Control</span><span id="fanModeBadge" style="color:var(--accent)">-</span></div>
+              <div class="btn-row">
+                <button class="sm sec fan-mode-btn" data-mode="optimal" onclick="apiPost('fan','mode',false,'optimal')">Optimal</button>
+                <button class="sm sec fan-mode-btn" data-mode="standard" onclick="apiPost('fan','mode',false,'standard')">Standard</button>
+                <button class="sm sec fan-mode-btn" data-mode="heavyio" onclick="apiPost('fan','mode',false,'heavyio')">Heavy IO</button>
+                <button class="sm sec fan-mode-btn" data-mode="full" onclick="apiPost('fan','mode',false,'full')">Full (100%)</button>
+              </div>
+              <div class="input-row">
+                <select id="pwmChan" style="flex:0 0 82px">
+                  <option value="1">PWM1</option>
+                  <option value="2">PWM2</option>
+                  <option value="3">PWM3</option>
+                </select>
+                <input type="range" id="pwmSlider" min="0" max="255" value="128" oninput="document.getElementById('pwmValTxt').textContent=this.value" />
+                <code id="pwmValTxt" style="min-width:26px;text-align:right">128</code>
+                <button class="sm" onclick="applyManualPwm()">Set</button>
+              </div>
+            </div>
+
+            <div class="ctrl-box">
+              <div class="ctrl-title"><span>BMC Watchdog &amp; SOL</span><span class="sub">COM3 0x3e8 IRQ10</span></div>
+              <div class="btn-row">
+                <button class="sm ok" onclick="apiPost('wdt','start',false)">WDT Start</button>
+                <button class="sm sec" onclick="apiPost('wdt','stop',false)">WDT Stop</button>
+                <button class="sm sec" onclick="apiPost('wdt','test',false)">WDT Test</button>
+                <button class="sm sec" onclick="openSolFromDeck()">Open Web SOL</button>
+                <button class="sm sec" onclick="copySol()">Copy CLI SOL</button>
+              </div>
+              <div class="meta-line" id="svcSummaryTxt">KVMD: - | IPMID: - | WDT: -</div>
+            </div>
+          </div>
+
+          <!-- TAB 2: VIRTUAL MEDIA -->
+          <div class="tab-pane cols-2" id="tab-iso">
+            <div class="ctrl-box">
+              <div class="ctrl-title">
+                <span>Live Web ISO Streaming (/dev/nbd0)</span>
+                <span class="sub" id="nbdBadge">NBD: idle</span>
+              </div>
+              <div class="input-row" style="margin-top:0">
+                <input id="isoUrl" placeholder="http://192.168.1.15:8099/debian-netinst.iso" />
+                <button class="sm ok" onclick="mountIsoUrl()">Mount Web ISO</button>
+              </div>
+              <div class="meta-line">Streams multi-GB ISOs live via HTTP Range requests using ~1 MiB BMC RAM (zero download needed).</div>
+            </div>
+
+            <div class="ctrl-box">
+              <div class="ctrl-title">
+                <span>NFS / SMB ISO Share &amp; Local Cache</span>
+                <span class="sub" id="isoShareBadge">share: off</span>
+              </div>
+              <div class="input-row" style="margin-top:0">
+                <select id="isoShareType" style="flex:0 0 85px" onchange="toggleShareFields()">
+                  <option value="nfs">NFS</option>
+                  <option value="cifs">SMB</option>
+                </select>
+                <input id="isoShareTarget" placeholder="192.168.1.17:/mnt/Heavy/iso" />
+              </div>
+              <div class="input-row" id="isoSmbCredRow" style="display:none">
+                <input id="isoShareUser" placeholder="SMB user (optional)" autocomplete="off" />
+                <input id="isoSharePass" type="password" placeholder="SMB password" autocomplete="off" />
+              </div>
+              <div class="btn-row" style="margin-top:0.4rem">
+                <button class="sm" onclick="connectIsoShare()">Connect Share</button>
+                <button class="sm sec" onclick="disconnectIsoShare()">Disconnect</button>
+                <button class="sm warn" onclick="apiPost('iso','eject',true)" style="margin-left:auto">Eject CD-ROM</button>
+              </div>
+              <div class="input-row">
+                <select id="isoFileSel"></select>
+                <button class="sm sec" onclick="mountCachedIso()">Mount ISO</button>
+              </div>
+              <div class="meta-line" id="isoStatusTxt">LUN: -</div>
+            </div>
+          </div>
+
+          <!-- TAB 3: COREBOOT CFR CONFIG -->
+          <div class="tab-pane cols-1" id="tab-bioscfg">
+            <div class="ctrl-box">
+              <div class="ctrl-title">
+                <span>Coreboot CFR &amp; UEFI Options</span>
+                <span class="sub" id="biosSyncBadge">Waiting for host</span>
+              </div>
+              <div class="kv-form grid2">
+                <label for="opt_hyper_threading">Hyper-Threading</label>
+                <select id="opt_hyper_threading"><option value="1">Enabled (Default)</option><option value="0">Disabled</option></select>
+
+                <label for="opt_sata_mode">SATA Mode</label>
+                <select id="opt_sata_mode"><option value="0">AHCI (Default)</option><option value="1">IDE (compatible)</option><option value="2">IDE (legacy)</option></select>
+
+                <label for="opt_power_on_after_fail">Restore AC Power Loss</label>
+                <select id="opt_power_on_after_fail"><option value="0">Power off (S5)</option><option value="1">Power on (S0)</option><option value="2">Previous state</option></select>
+
+                <label for="opt_nmi">Non-Maskable Interrupts</label>
+                <select id="opt_nmi"><option value="0">Disabled (Default)</option><option value="1">Enabled</option></select>
+
+                <label for="opt_pch_pcie_enable_rp1">PCIe Slot 4 (x4 RP1)</label>
+                <select id="opt_pch_pcie_enable_rp1"><option value="1">Enabled (Default)</option><option value="0">Disabled</option></select>
+
+                <label for="opt_pch_pcie_enable_rp5">Onboard LAN1 (82574L)</label>
+                <select id="opt_pch_pcie_enable_rp5"><option value="1">Enabled (Default)</option><option value="0">Disabled</option></select>
+
+                <label for="opt_BootSplashEnable">EDK2 Boot Splash</label>
+                <select id="opt_BootSplashEnable"><option value="1">Enabled</option><option value="0">Disabled</option></select>
+
+                <label for="opt_Timeout">UEFI Menu Timeout (s)</label>
+                <input id="opt_Timeout" type="number" min="0" max="60" value="5" />
+              </div>
+              <div class="btn-row" style="margin-top:0.55rem">
+                <button class="ok" onclick="saveBiosConfig()">Save &amp; Sync Runtime</button>
+                <button class="sm sec" onclick="resetBiosFormToLive()">Reload Live</button>
+              </div>
+              <div class="meta-line" id="biosCfgStatusTxt">Syncs EDK2 UEFI options (Timeout, BootSplashEnable) live via host agent; silicon CFR vars require F2 Setup.</div>
+            </div>
+          </div>
+
+          <!-- TAB 4: BMC SETTINGS (NETWORK, INTRUSION, FRU, CONFIG PERSISTENCE) -->
+          <div class="tab-pane cols-2" id="tab-bmccfg">
+            <div class="ctrl-box">
+              <div class="ctrl-title">
+                <span>BMC Network (Dedicated / NC-SI / Failover / VLAN)</span>
+                <button class="sm sec" onclick="loadBmcCfg()">Refresh</button>
+              </div>
+              <div class="input-row" style="margin-top:0">
+                <select id="bmcNetModeSel">
+                  <option value="dedicated">Dedicated (eth0 RMII)</option>
+                  <option value="shared">Shared (eth1 NC-SI)</option>
+                  <option value="failover">Failover (bond0 active-backup)</option>
+                </select>
+                <button class="sm" onclick="applyBmcNetMode()">Apply Mode</button>
+              </div>
+              <div class="input-row">
+                <input id="bmcVlanInp" placeholder="VLAN ID (1-4094 or off)" value="off" />
+                <button class="sm sec" onclick="applyBmcVlan()">Set VLAN</button>
+              </div>
+              <pre id="bmcNetPre" style="max-height:110px">Open tab to load BMC network &amp; LLDP status...</pre>
+            </div>
+
+            <div class="ctrl-box">
+              <div class="ctrl-title">
+                <span>Chassis Intrusion, FRU &amp; Persistent Flash Config</span>
+                <span class="sub" id="bmcIntruBadge">-</span>
+              </div>
+              <div class="btn-row">
+                <button class="sm warn" onclick="bmcCfgAct('intrusion_rearm', false)">Re-arm Chassis Intrusion</button>
+                <button class="sm ok" onclick="bmcCfgAct('config_save', false)">Save Config to mtd4</button>
+              </div>
+              <pre id="bmcFruPre" style="max-height:130px;margin-top:0.45rem">Open tab to load FRU &amp; mtd4 config status...</pre>
+            </div>
+          </div>
+
+          <!-- TAB 5: BMC FIRMWARE ONLY (HOST BIOS UPDATE REMOVED) -->
+          <div class="tab-pane cols-1" id="tab-fw">
+            <div class="ctrl-box">
+              <div class="ctrl-title"><span>BMC Firmware (mtd3 Update)</span><span class="sub">Host OFF required</span></div>
+              <div class="input-row" style="margin-top:0">
+                <input type="file" id="bmcFwFile" accept=".bin" />
+                <button class="sm sec" onclick="uploadBmcFw('stage')">Validate</button>
+                <button class="sm danger" onclick="uploadBmcFw('flash')">Flash BMC</button>
+              </div>
+              <div class="btn-row" style="margin-top:0.45rem">
+                <button class="sm warn" onclick="rebootBmc()">Reboot BMC (SPI Cold Boot)</button>
+              </div>
+              <div class="meta-line" id="bmcFwStatusTxt">Select buildroot-bmc-payload-0x180000.bin (&lt;=10.5 MiB) to stage/flash mtd3. Reboot refused if host is ON.</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- BOTTOM TELEMETRY DECK -->
+      <section class="telemetry-grid">
+        <!-- Card 1: Temperatures, PECI & Fans -->
+        <div class="card">
+          <div class="card-hdr">
+            <h2>Temperatures &amp; Cooling Fans</h2>
+            <span class="sub" id="peciSummaryTxt">PECI: -</span>
+          </div>
+          <div class="metric-grid" id="tempFanGrid">
+            <div class="metric"><div class="lbl">Sensors</div><div class="val">Waiting...</div></div>
+          </div>
+          <div class="badge-list" id="cpuCoreTags"></div>
+          <details>
+            <summary>Raw <code>sensors</code> + <code>PECI</code> output</summary>
+            <pre id="rawSensorsTxt">Loading...</pre>
+          </details>
+        </div>
+
+        <!-- Card 2: Calibrated Host Voltage Rails (NCT6776F) -->
+        <div class="card">
+          <div class="card-hdr">
+            <h2>Host Voltage Rails (Calibrated)</h2>
+            <span class="sub">NCT6776F + Stock SDR</span>
+          </div>
+          <table>
+            <thead><tr><th>Rail</th><th>Nominal / Range</th><th style="text-align:right">Volts</th><th style="text-align:right">State</th></tr></thead>
+            <tbody id="voltTbl"><tr><td colspan="4">Standby / Pending</td></tr></tbody>
+          </table>
+          <div class="meta-line">Calibrated to stock <code>SDRBlock.NCT6776F.X9SCM</code> dividers (+12V *6.625, +5VCC *4, -12V 24.25x-47.6). On-die WPCM450 ADC moved to BMC Telemetry tab.</div>
+        </div>
+
+        <!-- Card 3: NIC Monitors (BMC + Host) -->
+        <div class="card">
+          <div class="card-hdr">
+            <h2>NIC &amp; Link Monitors</h2>
+            <span class="sub" id="nicSummaryTxt">BMC + Host</span>
+          </div>
+          <table>
+            <thead><tr><th>IF</th><th>Link</th><th>Address</th><th style="text-align:right">RX / TX</th></tr></thead>
+            <tbody id="nicTbl"><tr><td colspan="4">Loading...</td></tr></tbody>
+          </table>
+        </div>
+
+        <!-- Card 4: DIMMs & ECC Monitor -->
+        <div class="card">
+          <div class="card-hdr">
+            <h2>Memory DIMMs &amp; ECC Health</h2>
+            <span class="sub" id="eccTxt">ECC: -</span>
+          </div>
+          <table>
+            <thead><tr><th>Slot</th><th>Module</th><th style="text-align:right">Temp</th></tr></thead>
+            <tbody id="dimmTbl"><tr><td colspan="3">Waiting for host telemetry...</td></tr></tbody>
+          </table>
+        </div>
+
+        <!-- Card 5: Storage / SATA / Live HDD Activity -->
+        <div class="card">
+          <div class="card-hdr">
+            <h2>SATA / Storage &amp; HDD Activity</h2>
+            <span class="sub" id="diskIoTxt">IOPS: -</span>
+          </div>
+          <table>
+            <thead><tr><th>Dev</th><th>Model / Size</th><th style="text-align:right">I/O</th><th style="text-align:right">Temp</th></tr></thead>
+            <tbody id="diskTbl"><tr><td colspan="4">Waiting for host telemetry...</td></tr></tbody>
+          </table>
+        </div>
+
+        <!-- Card 6: PCIe Add-on Cards, USB, COM/LPT & SEL -->
+        <div class="card">
+          <div class="card-hdr">
+            <h2>PCIe, USB, COM/LPT &amp; SEL</h2>
+            <button class="sm sec" onclick="apiPost('sel','clear',true)">Clear SEL</button>
+          </div>
+          <div class="badge-list" id="hwTags"></div>
+          <div class="meta-line" id="ioInvTxt" style="margin-bottom:0.35rem">COM/LPT/USB: waiting...</div>
+          <details>
+            <summary>PCIe Devices &amp; Add-on Cards (<span id="pcieCnt">0</span>)</summary>
+            <pre id="pcieTxt">Waiting for host telemetry...</pre>
+          </details>
+          <pre id="selTxt" style="max-height:135px">Loading SEL...</pre>
+        </div>
+      </section>
+    </div>
+
+    <!-- VIEW 2: DEDICATED WEB SOL TERMINAL -->
+    <div class="view-pane" id="view-sol">
+      <div class="card">
+        <div class="card-hdr">
+          <h2>Serial-Over-LAN (SOL) Terminal &mdash; Host COM3 (<code>0x03e8</code> IRQ 10 &harr; BMC <code>/dev/ttyS1</code>)</h2>
+          <div class="btn-row">
+            <span class="pill off" id="solStatusPill">SOL: disconnected</span>
+            <button class="ok" id="solConnBtn" onclick="toggleSolConn()">Connect SOL</button>
+            <button class="sm sec" onclick="solSendStr('\r')">Enter</button>
+            <button class="sm sec" onclick="solSendStr('\x03')">Ctrl+C</button>
+            <button class="sm sec" onclick="solSendStr('\x1b')">Esc</button>
+            <button class="sm sec" onclick="solClear()">Clear</button>
+            <button class="sm sec" onclick="solCopy()">Copy Log</button>
+            <label class="sub" style="display:inline-flex;align-items:center;gap:0.25rem">
+              <input type="checkbox" id="solAutoScroll" checked /> Auto-scroll
+            </label>
+          </div>
+        </div>
+        <div id="solScreen" tabindex="0">Click "Connect SOL" above to attach to ws://&lt;bmc&gt;:2201 (&harr; ser2net :2200 &harr; /dev/ttyS1 @ 115200 8N1).
+Once connected, click inside this terminal window to type, send arrows/Ctrl+C/Esc, or paste commands.
+</div>
+        <div class="kvm-hint">
+          <span>Supports VT100/ANSI colors, Coreboot/EDK2 UEFI serial console &amp; Linux <code>ttyS2</code> login shell. Also reachable via <code>nc &lt;bmc&gt; 2200</code>.</span>
+          <span id="solBytesTxt">RX: 0 B · TX: 0 B</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- VIEW 3: LIVE GPIO MAP & BMC PERIPHERALS / COM TELEMETRY -->
+    <div class="view-pane" id="view-gpio">
+      <div class="two-col">
+        <!-- Left: Mapped X9SCM-F GPIO Signals -->
+        <div class="card">
+          <div class="card-hdr">
+            <h2>Live X9SCM-F BMC GPIO Signal Map (<code>0xb8003000</code>)</h2>
+            <button class="sm sec" onclick="refreshBmcHw()">Refresh HW</button>
+          </div>
+          <table>
+            <thead><tr><th>GPIO</th><th>Signal</th><th>Dir</th><th>Out</th><th>In</th><th>Live Meaning</th></tr></thead>
+            <tbody id="gpioMapTbl"><tr><td colspan="6">Loading GPIO registers...</td></tr></tbody>
+          </table>
+          <div class="meta-line">All bit values decoded directly from WPCM450 <code>CFG0</code> (dir), <code>DOUT</code>, and <code>DIN</code> registers.</div>
+        </div>
+
+        <!-- Right: BMC SoC, Services & COM / UART Ports -->
+        <div class="card">
+          <div class="card-hdr">
+            <h2>BMC SoC, Services &amp; COM / UART Status</h2>
+            <span class="sub" id="bmcPdTxt">WPCM450R</span>
+          </div>
+          <div class="metric-grid" id="bmcSocGrid">
+            <div class="metric"><div class="lbl">SoC</div><div class="val">Loading...</div></div>
+          </div>
+          <div class="sub" style="font-weight:700;margin:0.35rem 0 0.2rem">COM / UART Port Telemetry (BMC + Host)</div>
+          <table>
+            <thead><tr><th>Port</th><th>Hardware / Base</th><th>Routing / Daemon</th><th style="text-align:right">Live Status</th></tr></thead>
+            <tbody id="comStatusTbl"><tr><td colspan="4">Loading UART status...</td></tr></tbody>
+          </table>
+          <div class="sub" style="font-weight:700;margin:0.45rem 0 0.2rem">BMC MTD Flash &amp; Filesystems</div>
+          <pre id="bmcMtdPre" style="max-height:95px">Loading...</pre>
+        </div>
+      </div>
+
+      <div class="two-col">
+        <!-- Left: BMC Peripherals Status -->
+        <div class="card">
+          <div class="card-hdr">
+            <h2>BMC Internal Peripherals &amp; Buses</h2>
+            <span class="sub" id="bmcVcdModeTxt">VCD / I2C / USB / LPC</span>
+          </div>
+          <table>
+            <thead><tr><th>Subsystem</th><th>Device / MMIO</th><th>Live Telemetry</th></tr></thead>
+            <tbody id="bmcPeriphTbl"><tr><td colspan="3">Loading...</td></tr></tbody>
+          </table>
+        </div>
+
+        <!-- Right: WPCM450 On-Die 10-bit ADC -->
+        <div class="card">
+          <div class="card-hdr">
+            <h2>WPCM450 On-Die 10-bit ADC (<code>npcm_adc</code>)</h2>
+            <span class="sub" id="adcScaleTxt">2.0 mV / LSB</span>
+          </div>
+          <table>
+            <thead><tr><th>Channel</th><th style="text-align:right">Raw (0..1023)</th><th style="text-align:right">Pin mV</th><th>Note</th></tr></thead>
+            <tbody id="adcTbl"><tr><td colspan="4">Loading...</td></tr></tbody>
+          </table>
+          <div class="meta-line">On X9SCM-F, system power rails are measured via NCT6776F (<code>i2c-2 @ 0x2d</code>); these on-die ADC channels are unmapped board straps/float inputs.</div>
+        </div>
+      </div>
+
+      <!-- Full 6-Bank Register Grid -->
+      <div class="card">
+        <div class="card-hdr">
+          <h2>WPCM450 Full 6-Bank Live GPIO Register Matrix (GPIO0 &ndash; GPIO5)</h2>
+          <span class="sub">Green = Input HIGH · Blue underline = Output driven</span>
+        </div>
+        <div class="gpio-bank-grid" id="gpioBankGrid"></div>
+      </div>
+    </div>
+
+    <!-- VIEW 4: HARDWARE ARCHITECTURE FLOW DIAGRAMS -->
+    <div class="view-pane" id="view-arch">
+      <div class="card">
+        <div class="card-hdr">
+          <h2>Supermicro X9SCM-F Verified Hardware Architecture Flowchart</h2>
+          <div class="btn-row">
+            <button class="sm sec arch-view-btn active" onclick="selectArch('overview', this)">Overview: BMC &harr; Board &harr; Host</button>
+            <button class="sm sec arch-view-btn" onclick="selectArch('host', this)">Host CPU / PCH / PCIe / LPC</button>
+            <button class="sm sec arch-view-btn" onclick="selectArch('kvm', this)">KVM / HID / ISO / SOL / IPMI</button>
+            <button class="sm sec arch-view-btn" onclick="selectArch('spi', this)">SPI Flash &amp; Headers (J29/J31/U142)</button>
+            <span style="width:1px;height:18px;background:#283857;margin:0 4px"></span>
+            <button class="sm sec" onclick="setArchZoom(0.85)">85%</button>
+            <button class="sm sec" onclick="setArchZoom(1.0)">100%</button>
+            <button class="sm sec" onclick="setArchZoom(1.25)">125%</button>
+          </div>
+        </div>
+        <div class="badge-list" id="archLiveBadges"></div>
+        <div class="arch-viewport">
+          <div id="archSvgHost"></div>
+        </div>
+        <div class="meta-line">Rendered strictly from verified board traces, datasheets, and reverse-engineering measurements in <code>docs/x9scm_f_architecture_and_gaps.md</code> &amp; <code>docs/reserved_headers_and_ab_bios_guide.md</code>.</div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const canvas = document.getElementById('kvmCanvas');
+    const stage = document.getElementById('kvmStage');
+    const kvmPill = document.getElementById('kvmPill');
+    const glPill = document.getElementById('glPill');
+    const resPill = document.getElementById('resPill');
+    const fpsPill = document.getElementById('fpsPill');
+    const bwPill = document.getElementById('bwPill');
+    const kvmFocusTxt = document.getElementById('kvmFocusTxt');
+
+    let ws = null;
+    let rxBuf = new Uint8Array(2 * 1024 * 1024);
+    let rxHead = 0, rxTail = 0;
+    let state = 'server_ver';
+    let fbW = 640, fbH = 360;
+    let fb555 = new Uint16Array(fbW * fbH);
+    let rectsLeft = 0;
+    let curRect = null;
+    let rleNeed = -1;
+    let pollFrames = 0;
+    let drawFrames = 0;
+    let lastStatsTs = performance.now();
+    let rxBytesSec = 0;
+    let lastMouseTs = 0;
+    let btnMask = 0;
+    let activeKeys = new Map();
+    let reqTimer = null;
+    let pollEnabled = true;
+    let pollBusy = false;
+    let scaleMode = 'fit';
+    let customZoom = 100;
+    let smoothFilter = false;
+    let dMinX = 0, dMinY = 0, dMaxX = 0, dMaxY = 0, hasDirty = false;
+    let frameInFlight = false, lastFrameReqTs = 0;
+    let lastStatusData = null;
+
+    let gl = canvas.getContext('webgl2', { alpha: false, antialias: false, preserveDrawingBuffer: false });
+    let glTex = null, ctx2d = null, img2d = null;
+
+    function initRenderer() {
+      if (gl) {
+        const vsSrc = `#version 300 es
+          in vec2 a_pos;
+          out vec2 v_uv;
+          void main() {
+            v_uv = vec2((a_pos.x + 1.0) * 0.5, 1.0 - (a_pos.y + 1.0) * 0.5);
+            gl_Position = vec4(a_pos, 0.0, 1.0);
+          }`;
+        const fsSrc = `#version 300 es
+          precision mediump float;
+          uniform sampler2D u_tex;
+          in vec2 v_uv;
+          out vec4 o_col;
+          void main() {
+            vec2 rg = texture(u_tex, v_uv).rg;
+            int lo = int(rg.r * 255.0 + 0.5);
+            int hi = int(rg.g * 255.0 + 0.5);
+            int px = lo | (hi << 8);
+            o_col = vec4(float((px >> 10) & 31) / 31.0, float((px >> 5) & 31) / 31.0, float(px & 31) / 31.0, 1.0);
+          }`;
+        const compile = (t, s) => {
+          const sh = gl.createShader(t);
+          gl.shaderSource(sh, s);
+          gl.compileShader(sh);
+          if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(sh));
+          return sh;
+        };
+        try {
+          const prog = gl.createProgram();
+          gl.attachShader(prog, compile(gl.VERTEX_SHADER, vsSrc));
+          gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fsSrc));
+          gl.linkProgram(prog);
+          if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+          gl.useProgram(prog);
+          const vbo = gl.createBuffer();
+          gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+          gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
+          const loc = gl.getAttribLocation(prog, 'a_pos');
+          gl.enableVertexAttribArray(loc);
+          gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+          glTex = gl.createTexture();
+          gl.bindTexture(gl.TEXTURE_2D, glTex);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+          applyTexFilter();
+          gl.pixelStorei(gl.UNPACK_ALIGNMENT, 2);
+          glPill.textContent = 'GPU: WebGL2';
+          return;
+        } catch (_) { gl = null; }
+      }
+      ctx2d = canvas.getContext('2d');
+      glPill.textContent = 'CPU: 2D';
+    }
+
+    function applyTexFilter() {
+      if (!gl || !glTex) return;
+      gl.bindTexture(gl.TEXTURE_2D, glTex);
+      const f = smoothFilter ? gl.LINEAR : gl.NEAREST;
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, f);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, f);
+      canvas.style.imageRendering = smoothFilter ? 'auto' : 'pixelated';
+    }
+
+    function applyCanvasScale() {
+      const padW = Math.max(240, stage.clientWidth - 16);
+      const padH = Math.max(200, stage.clientHeight - 16);
+      let w = fbW, h = fbH, pct = 100;
+      if (scaleMode === 'fit') {
+        const s = Math.min(padW / fbW, padH / fbH);
+        w = Math.max(1, Math.floor(fbW * s));
+        h = Math.max(1, Math.floor(fbH * s));
+        pct = Math.round(s * 100);
+      } else if (scaleMode === 'stretch') {
+        w = Math.max(1, Math.floor(padW));
+        h = Math.max(1, Math.floor(padH));
+        pct = Math.round((w / fbW) * 100);
+      } else if (scaleMode === 'custom') {
+        const s = Math.max(0.5, Math.min(2.0, customZoom / 100.0));
+        w = Math.max(1, Math.floor(fbW * s));
+        h = Math.max(1, Math.floor(fbH * s));
+        pct = Math.round(s * 100);
+      }
+      canvas.style.width = w + 'px';
+      canvas.style.height = h + 'px';
+      const sl = document.getElementById('zoomSlider');
+      const pt = document.getElementById('zoomPctTxt');
+      if (sl) sl.value = String(Math.max(50, Math.min(200, pct)));
+      if (pt) pt.textContent = scaleMode === 'stretch' ? `${w}x${h}` : `${pct}%`;
+    }
+
+    function updateScaleBtnText() {
+      const labels = { fit: 'Scale: Fit', stretch: 'Scale: Fill HxV', '1:1': 'Scale: 1:1', custom: 'Scale: Custom' };
+      document.getElementById('scaleBtn').textContent = labels[scaleMode] || 'Scale: Fit';
+    }
+    function cycleScale() {
+      scaleMode = scaleMode === 'fit' ? 'stretch' : (scaleMode === 'stretch' ? '1:1' : 'fit');
+      updateScaleBtnText();
+      applyCanvasScale();
+    }
+    function setCustomZoom(val) {
+      customZoom = Math.max(50, Math.min(200, parseInt(val, 10) || 100));
+      scaleMode = 'custom';
+      updateScaleBtnText();
+      applyCanvasScale();
+    }
+    function stepZoom(delta) {
+      const cur = scaleMode === 'custom' ? customZoom : (parseInt(document.getElementById('zoomSlider').value, 10) || 100);
+      setCustomZoom(cur + delta);
+    }
+    function setStagePreset(p) {
+      stage.style.width = '100%';
+      stage.style.height = p === 's' ? '420px' : (p === 'l' ? '760px' : '560px');
+      applyCanvasScale();
+    }
+    function toggleFilter() {
+      smoothFilter = !smoothFilter;
+      document.getElementById('filterBtn').textContent = smoothFilter ? 'Filter: Smooth' : 'Filter: Sharp';
+      applyTexFilter();
+      if (gl) presentFrame(0, 0, fbW, fbH);
+    }
+
+    setInterval(() => {
+      const now = performance.now();
+      const dt = Math.max(0.25, (now - lastStatsTs) / 1000.0);
+      const pFps = Math.round(pollFrames / dt);
+      const dFps = Math.round(drawFrames / dt);
+      fpsPill.textContent = dFps > 0 ? `${pFps} fps (${dFps} draw)` : `${pFps} fps (idle)`;
+      bwPill.textContent = Math.round(rxBytesSec / 1024 / dt) + ' KB/s';
+      pollFrames = 0;
+      drawFrames = 0;
+      rxBytesSec = 0;
+      lastStatsTs = now;
+    }, 1000);
+
+    function rxAvail() { return rxTail - rxHead; }
+    function appendBytes(chunk) {
+      rxBytesSec += chunk.length;
+      if (rxHead > 0 && rxHead === rxTail) { rxHead = 0; rxTail = 0; }
+      if (rxTail + chunk.length > rxBuf.length) {
+        if (rxHead > 0) { rxBuf.copyWithin(0, rxHead, rxTail); rxTail -= rxHead; rxHead = 0; }
+        if (rxTail + chunk.length > rxBuf.length) {
+          const grown = new Uint8Array(Math.max(rxBuf.length * 2, rxTail + chunk.length));
+          grown.set(rxBuf.subarray(0, rxTail), 0);
+          rxBuf = grown;
+        }
+      }
+      rxBuf.set(chunk, rxTail);
+      rxTail += chunk.length;
+    }
+    function consume(n) {
+      const s = rxBuf.subarray(rxHead, rxHead + n);
+      rxHead += n;
+      if (rxHead === rxTail) { rxHead = 0; rxTail = 0; }
+      return s;
+    }
+    function sendBytes(arr) { if (ws && ws.readyState === WebSocket.OPEN) ws.send(new Uint8Array(arr)); }
+    function setPixelFormatRGB555LE() { sendBytes([0, 0, 0, 0,  16, 15, 0, 1,  0, 31, 0, 31, 0, 31,  10, 5, 0,  0, 0, 0]); }
+    function setEncodings() { sendBytes([2, 0, 0, 3,  0xff,0xff,0xfe,0xfc,  0,0,0,0,  0xff,0xff,0xff,0x21]); }
+    function requestUpdate(inc) {
+      clearTimeout(reqTimer);
+      if (document.hidden) { frameInFlight = false; return; }
+      frameInFlight = true;
+      lastFrameReqTs = performance.now();
+      sendBytes([3, inc ? 1 : 0, 0, 0, 0, 0, (fbW >> 8) & 0xff, fbW & 0xff, (fbH >> 8) & 0xff, fbH & 0xff]);
+    }
+    setInterval(() => {
+      if (ws && ws.readyState === WebSocket.OPEN && state === 'msg' && !document.hidden &&
+          frameInFlight && (performance.now() - lastFrameReqTs) > 1500) {
+        requestUpdate(true);
+      }
+    }, 300);
+    function scheduleNextUpdate(ms) {
+      clearTimeout(reqTimer);
+      if (document.hidden) return;
+      if (ms <= 0) requestUpdate(true);
+      else reqTimer = setTimeout(() => requestUpdate(true), ms);
+    }
+
+    function rfbKey(ks, down) { sendBytes([4, down ? 1 : 0, 0, 0, (ks >>> 24) & 0xff, (ks >>> 16) & 0xff, (ks >>> 8) & 0xff, ks & 0xff]); }
+    function releaseAllKeys() {
+      for (const ks of activeKeys.values()) rfbKey(ks, false);
+      activeKeys.clear();
+      rfbKey(0xffffff, false);
+    }
+    function sendKeyPulse(ks, hidCmd) {
+      if (ws && ws.readyState === WebSocket.OPEN) { rfbKey(ks, true); setTimeout(() => rfbKey(ks, false), 55); }
+      else if (hidCmd) apiPost('hid', hidCmd, false);
+      canvas.focus();
+    }
+    function sendCAD() {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        rfbKey(0xffe3, true); rfbKey(0xffe9, true); rfbKey(0xffff, true);
+        setTimeout(() => { rfbKey(0xffff, false); rfbKey(0xffe9, false); rfbKey(0xffe3, false); }, 70);
+      } else apiPost('hid', 'cad', true);
+      canvas.focus();
+    }
+    function sendCtrlC() { rfbKey(0xffe3, true); rfbKey(0x63, true); setTimeout(() => { rfbKey(0x63, false); rfbKey(0xffe3, false); }, 70); canvas.focus(); }
+    function sendAltTab() { rfbKey(0xffe9, true); rfbKey(0xff09, true); setTimeout(() => { rfbKey(0xff09, false); rfbKey(0xffe9, false); }, 70); canvas.focus(); }
+    function toggleFullscreen() {
+      if (!document.fullscreenElement) stage.requestFullscreen().catch(() => {});
+      else document.exitFullscreen().catch(() => {});
+    }
+    document.addEventListener('fullscreenchange', () => setTimeout(applyCanvasScale, 40));
+    window.addEventListener('resize', applyCanvasScale);
+    if (typeof ResizeObserver !== 'undefined') {
+      new ResizeObserver(() => applyCanvasScale()).observe(stage);
+    }
+    window.addEventListener('blur', releaseAllKeys);
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) releaseAllKeys();
+      else if (ws && ws.readyState === WebSocket.OPEN && state === 'msg') requestUpdate(true);
+    });
+
+    function keyToX11(e) {
+      const numpad = { NumpadEnter: 0xff8d, NumpadDecimal: 0xffae, NumpadAdd: 0xffab, NumpadSubtract: 0xffad, NumpadMultiply: 0xffaa, NumpadDivide: 0xffaf };
+      if (numpad[e.code]) return numpad[e.code];
+      if (/^Numpad[0-9]$/.test(e.code)) return 0xffb0 + parseInt(e.code.slice(6), 10);
+      const special = {
+        Enter: 0xff0d, Escape: 0xff1b, Backspace: 0xff08, Tab: 0xff09,
+        Delete: 0xffff, Insert: 0xff63, Home: 0xff50, End: 0xff57,
+        PageUp: 0xff55, PageDown: 0xff56, ArrowLeft: 0xff51, ArrowUp: 0xff52,
+        ArrowRight: 0xff53, ArrowDown: 0xff54, CapsLock: 0xffe5,
+        NumLock: 0xff7f, ScrollLock: 0xff14, Pause: 0xff13, PrintScreen: 0xff61, ContextMenu: 0xff67,
+        Shift: e.location === 2 ? 0xffe2 : 0xffe1,
+        Control: e.location === 2 ? 0xffe4 : 0xffe3,
+        Alt: e.location === 2 ? 0xffea : 0xffe9,
+        Meta: e.location === 2 ? 0xffec : 0xffeb,
+      };
+      if (special[e.key]) return special[e.key];
+      if (/^F([1-9]|1[0-2])$/.test(e.key)) return 0xffbd + parseInt(e.key.slice(1), 10);
+      if (e.key.length === 1) return e.key.charCodeAt(0);
+      return 0;
+    }
+
+    stage.addEventListener('mousedown', (e) => { if (e.target === stage) canvas.focus(); });
+    canvas.addEventListener('focus', () => { kvmFocusTxt.textContent = 'Keyboard/Mouse CAPTURED'; });
+    canvas.addEventListener('blur', () => {
+      kvmFocusTxt.textContent = 'Click canvas to capture keys & mouse';
+      releaseAllKeys();
+    });
+    canvas.addEventListener('keydown', (e) => {
+      const ks = keyToX11(e); if (!ks) return; e.preventDefault(); if (e.repeat) return;
+      const kcode = e.code || e.key; activeKeys.set(kcode, ks); rfbKey(ks, true);
+    });
+    canvas.addEventListener('keyup', (e) => {
+      const kcode = e.code || e.key; const ks = activeKeys.has(kcode) ? activeKeys.get(kcode) : keyToX11(e);
+      if (!ks) return; e.preventDefault(); activeKeys.delete(kcode); rfbKey(ks, false);
+    });
+
+    function sendPointer(e, force) {
+      const now = performance.now();
+      if (!force && now - lastMouseTs < 16) return;
+      lastMouseTs = now;
+      const r = canvas.getBoundingClientRect();
+      if (!r.width || !r.height) return;
+      const x = Math.max(0, Math.min(fbW - 1, Math.round((e.clientX - r.left) * fbW / r.width)));
+      const y = Math.max(0, Math.min(fbH - 1, Math.round((e.clientY - r.top) * fbH / r.height)));
+      sendBytes([5, btnMask, (x >> 8) & 0xff, x & 0xff, (y >> 8) & 0xff, y & 0xff]);
+    }
+    canvas.addEventListener('mousemove', (e) => sendPointer(e, false));
+    canvas.addEventListener('mousedown', (e) => {
+      canvas.focus();
+      btnMask = ((e.buttons & 1) ? 1 : 0) | ((e.buttons & 4) ? 2 : 0) | ((e.buttons & 2) ? 4 : 0);
+      sendPointer(e, true);
+    });
+    canvas.addEventListener('mouseup', (e) => {
+      btnMask = ((e.buttons & 1) ? 1 : 0) | ((e.buttons & 4) ? 2 : 0) | ((e.buttons & 2) ? 4 : 0);
+      sendPointer(e, true);
+    });
+    canvas.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      const wb = e.deltaY < 0 ? 8 : 16;
+      const orig = btnMask;
+      btnMask = orig | wb; sendPointer(e, true);
+      btnMask = orig; sendPointer(e, true);
+    }, { passive: false });
+    canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+    function resizeFb(w, h) {
+      fbW = w; fbH = h;
+      canvas.width = w; canvas.height = h;
+      fb555 = new Uint16Array(w * h);
+      resPill.textContent = w + 'x' + h;
+      if (gl && glTex) {
+        gl.viewport(0, 0, w, h);
+        gl.bindTexture(gl.TEXTURE_2D, glTex);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG8, w, h, 0, gl.RG, gl.UNSIGNED_BYTE, null);
+      } else if (ctx2d) {
+        img2d = ctx2d.createImageData(w, h);
+      }
+      applyCanvasScale();
+    }
+
+    function markDirty(rx, ry, rw, rh) {
+      if (!hasDirty) { dMinX = rx; dMinY = ry; dMaxX = rx + rw; dMaxY = ry + rh; hasDirty = true; }
+      else {
+        if (rx < dMinX) dMinX = rx;
+        if (ry < dMinY) dMinY = ry;
+        if (rx + rw > dMaxX) dMaxX = rx + rw;
+        if (ry + rh > dMaxY) dMaxY = ry + rh;
+      }
+    }
+
+    function presentFrame(x0, y0, w, h) {
+      if (gl && glTex) {
+        gl.bindTexture(gl.TEXTURE_2D, glTex);
+        gl.pixelStorei(gl.UNPACK_ROW_LENGTH, fbW);
+        gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, x0);
+        gl.pixelStorei(gl.UNPACK_SKIP_ROWS, y0);
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, x0, y0, w, h, gl.RG, gl.UNSIGNED_BYTE, new Uint8Array(fb555.buffer));
+        gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
+        gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, 0);
+        gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 0);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      } else if (ctx2d && img2d) {
+        const d = img2d.data;
+        for (let y = y0; y < y0 + h; y++) {
+          for (let x = x0; x < x0 + w; x++) {
+            const px = fb555[y * fbW + x];
+            const di = (y * fbW + x) * 4;
+            const r = (px >> 10) & 31, g = (px >> 5) & 31, b = px & 31;
+            d[di + 0] = (r << 3) | (r >> 2);
+            d[di + 1] = (g << 3) | (g >> 2);
+            d[di + 2] = (b << 3) | (b >> 2);
+            d[di + 3] = 255;
+          }
+        }
+        ctx2d.putImageData(img2d, 0, 0, x0, y0, w, h);
+      }
+    }
+
+    function decodeRLE555(r, px) {
+      let si = 0, outIdx = 0;
+      const total = r.rw * r.rh;
+      while (outIdx < total && si + 1 < px.length) {
+        const word = px[si] | (px[si + 1] << 8);
+        si += 2;
+        if (word & 0x8000) {
+          const run = word & 0x7fff;
+          const val = px[si] | (px[si + 1] << 8);
+          si += 2;
+          for (let k = 0; k < run && outIdx < total; k++) {
+            const ty = (outIdx / r.rw) | 0, tx = outIdx % r.rw;
+            fb555[(r.ry + ty) * fbW + (r.rx + tx)] = val;
+            outIdx++;
+          }
+        } else {
+          const ty = (outIdx / r.rw) | 0, tx = outIdx % r.rw;
+          fb555[(r.ry + ty) * fbW + (r.rx + tx)] = word;
+          outIdx++;
+        }
+      }
+    }
+
+    function finishRect() {
+      rectsLeft--;
+      if (rectsLeft === 0) {
+        frameInFlight = false;
+        pollFrames++;
+        if (hasDirty) {
+          presentFrame(dMinX, dMinY, dMaxX - dMinX, dMaxY - dMinY);
+          drawFrames++;
+          hasDirty = false;
+        }
+        state = 'msg';
+        scheduleNextUpdate(0);
+      } else {
+        state = 'rect_hdr';
+      }
+    }
+
+    function processRFB() {
+      while (true) {
+        if (state === 'server_ver') {
+          if (rxAvail() < 12) return;
+          consume(12);
+          sendBytes(new TextEncoder().encode('RFB 003.008\n'));
+          state = 'sec_types';
+        } else if (state === 'sec_types') {
+          if (rxAvail() < 1) return;
+          const cnt = rxBuf[rxHead];
+          if (rxAvail() < 1 + cnt) return;
+          consume(1 + cnt);
+          sendBytes([1]);
+          state = 'sec_result';
+        } else if (state === 'sec_result') {
+          if (rxAvail() < 4) return;
+          consume(4);
+          sendBytes([1]);
+          state = 'server_init';
+        } else if (state === 'server_init') {
+          if (rxAvail() < 24) return;
+          const nlen = (rxBuf[rxHead + 20] << 24) | (rxBuf[rxHead + 21] << 16) | (rxBuf[rxHead + 22] << 8) | rxBuf[rxHead + 23];
+          if (rxAvail() < 24 + nlen) return;
+          const si = consume(24 + nlen);
+          resizeFb((si[0] << 8) | si[1], (si[2] << 8) | si[3]);
+          setPixelFormatRGB555LE();
+          setEncodings();
+          kvmPill.textContent = 'KVM: live';
+          kvmPill.className = 'pill on';
+          const ae = document.activeElement;
+          if (!ae || (ae.tagName !== 'INPUT' && ae.tagName !== 'SELECT' && ae.tagName !== 'TEXTAREA' && ae.id !== 'solScreen')) canvas.focus();
+          requestUpdate(false);
+          state = 'msg';
+        } else if (state === 'msg') {
+          if (rxAvail() < 1) return;
+          if (rxBuf[rxHead] === 0) {
+            if (rxAvail() < 4) return;
+            const fbh = consume(4);
+            rectsLeft = (fbh[2] << 8) | fbh[3];
+            hasDirty = false;
+            if (rectsLeft === 0) { frameInFlight = false; pollFrames++; scheduleNextUpdate(6); }
+            else state = 'rect_hdr';
+          } else {
+            return;
+          }
+        } else if (state === 'rect_hdr') {
+          if (rxAvail() < 12) return;
+          const rh = consume(12);
+          const rx = (rh[0] << 8) | rh[1], ry = (rh[2] << 8) | rh[3];
+          const rw = (rh[4] << 8) | rh[5], rh_ = (rh[6] << 8) | rh[7];
+          const enc = ((rh[8] << 24) | (rh[9] << 16) | (rh[10] << 8) | rh[11]) >> 0;
+          if (enc === -223) { resizeFb(rw, rh_); finishRect(); continue; }
+          curRect = { rx, ry, rw, rh: rh_, enc };
+          if (enc === -260) { rleNeed = -1; state = 'rect_rle'; }
+          else state = 'rect_pix';
+        } else if (state === 'rect_rle') {
+          if (rleNeed < 0) {
+            if (rxAvail() < 4) return;
+            const lb = consume(4);
+            rleNeed = ((lb[0] << 24) | (lb[1] << 16) | (lb[2] << 8) | lb[3]) >>> 0;
+          }
+          if (rxAvail() < rleNeed) return;
+          const px = consume(rleNeed);
+          decodeRLE555(curRect, px);
+          markDirty(curRect.rx, curRect.ry, curRect.rw, curRect.rh);
+          finishRect();
+        } else if (state === 'rect_pix') {
+          const r = curRect;
+          const need = r.rw * r.rh * 2;
+          if (rxAvail() < need) return;
+          const px = consume(need);
+          let si = 0;
+          for (let y = 0; y < r.rh; y++) {
+            for (let x = 0; x < r.rw; x++) {
+              fb555[(r.ry + y) * fbW + (r.rx + x)] = px[si] | (px[si + 1] << 8);
+              si += 2;
+            }
+          }
+          markDirty(r.rx, r.ry, r.rw, r.rh);
+          finishRect();
+        }
+      }
+    }
+
+    function connectKvm() {
+      clearTimeout(reqTimer);
+      releaseAllKeys();
+      if (ws) { try { ws.onclose = null; ws.close(); } catch (_) {} }
+      rxHead = 0; rxTail = 0;
+      state = 'server_ver';
+      kvmPill.textContent = 'KVM: connecting';
+      kvmPill.className = 'pill';
+      const host = location.hostname || '192.168.1.12';
+      ws = new WebSocket('ws://' + host + ':5901/');
+      ws.binaryType = 'arraybuffer';
+      ws.onopen = () => { kvmPill.textContent = 'KVM: handshake'; };
+      ws.onmessage = (ev) => { appendBytes(new Uint8Array(ev.data)); processRFB(); };
+      ws.onclose = () => { releaseAllKeys(); kvmPill.textContent = 'KVM: retrying'; kvmPill.className = 'pill off'; setTimeout(connectKvm, 1500); };
+      ws.onerror = () => { kvmPill.textContent = 'KVM: error'; kvmPill.className = 'pill off'; };
+    }
+    function reconnectKvm() { connectKvm(); }
+
+    let currentView = 'kvm';
+    function switchView(id, btn) {
+      currentView = id;
+      document.querySelectorAll('.view-pane').forEach(p => p.classList.remove('active'));
+      document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
+      document.getElementById('view-' + id).classList.add('active');
+      if (btn) btn.classList.add('active');
+      if (id === 'gpio') refreshBmcHw();
+      if (id === 'arch') renderArchSvg();
+      if (id === 'kvm') setTimeout(applyCanvasScale, 20);
+    }
+    function openSolFromDeck() {
+      const btn = document.querySelectorAll('.nav-btn')[1];
+      switchView('sol', btn);
+      if (!solWs || solWs.readyState !== WebSocket.OPEN) connectSol();
+      document.getElementById('solScreen').focus();
+    }
+    function switchTab(id, btn) {
+      document.querySelectorAll('.tab-pane').forEach(p => p.classList.remove('active'));
+      document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+      document.getElementById('tab-' + id).classList.add('active');
+      if (btn) btn.classList.add('active');
+      if (id === 'bmccfg') loadBmcCfg();
+    }
+
+    /* Calibrated Voltage Rails Reference (Stock SDRBlock.NCT6776F.X9SCM) */
+    const RAIL_SPECS = {
+      'Vcore':   { nom: '0.5-1.35V', min: 0.48,  max: 1.55,  order: 1 },
+      '+12V':    { nom: '12.00 V',   min: 10.60, max: 13.20, order: 2 },
+      '+5VCC':   { nom: '5.00 V',    min: 4.30,  max: 5.60,  order: 3 },
+      '+3.3VCC': { nom: '3.30 V',    min: 2.98,  max: 3.63,  order: 4 },
+      'AVCC':    { nom: '3.30 V',    min: 2.98,  max: 3.63,  order: 5 },
+      'VDIMM':   { nom: '1.50 V',    min: 1.20,  max: 1.78,  order: 6 },
+      '3VSB':    { nom: '3.30 V',    min: 2.98,  max: 3.63,  order: 7 },
+      'VBAT':    { nom: '3.00 V',    min: 2.70,  max: 3.63,  order: 8 },
+      '-12V':    { nom: '-12.00 V',  min: -13.85, max: -10.50, order: 9 },
+    };
+
+    function parseSensors(rawSensors, rawPeci) {
+      const temps = [], fans = [], volts = [];
+      const lines = (rawSensors || '').split('\n').concat((rawPeci || '').split('\n'));
+      for (const ln of lines) {
+        const mTemp = ln.match(/^([A-Za-z0-9_ +()./-]+?):\s*([+-]?\d+(?:\.\d+)?)\s*(?:°?C)\b/);
+        if (mTemp) {
+          const nm = mTemp[1].trim();
+          if (!temps.some(t => t.name === nm)) temps.push({ name: nm, val: parseFloat(mTemp[2]) });
+          continue;
+        }
+        const mFan = ln.match(/^(fan\d+|FAN[ A-Z0-9_-]*):\s*(\d+)\s*RPM\b/i);
+        if (mFan) { fans.push({ name: mFan[1].trim(), rpm: parseInt(mFan[2], 10) }); continue; }
+        const mVolt = ln.match(/^([A-Za-z0-9_.+-]+):\s*([+-]?\d+(?:\.\d+)?)\s*(m?V)\b/);
+        if (mVolt) {
+          let val = parseFloat(mVolt[2]);
+          if (mVolt[3] === 'mV') val /= 1000.0;
+          volts.push({ name: mVolt[1].trim(), num: val });
+          continue;
+        }
+      }
+      const grid = document.getElementById('tempFanGrid');
+      const cards = [];
+      for (const t of temps) {
+        const cls = t.val >= 80 ? 'crit' : (t.val >= 65 ? 'warn' : 'ok');
+        const pct = Math.max(5, Math.min(100, Math.round(t.val)));
+        cards.push(`<div class="metric"><div class="lbl"><span>${t.name}</span><span>Temp</span></div><div class="val ${cls}">${t.val.toFixed(1)} °C</div><div class="bar"><i style="width:${pct}%"></i></div></div>`);
+      }
+      for (const f of fans) {
+        const cls = f.rpm === 0 ? '' : (f.rpm < 300 ? 'warn' : 'ok');
+        const pct = Math.min(100, Math.round((f.rpm / 6000) * 100));
+        cards.push(`<div class="metric"><div class="lbl"><span>${f.name}</span><span>Tach</span></div><div class="val ${cls}">${f.rpm} RPM</div><div class="bar"><i style="width:${pct}%"></i></div></div>`);
+      }
+      grid.innerHTML = cards.length ? cards.join('') : '<div class="metric" style="grid-column:1/-1"><div class="lbl">Status</div><div class="val" style="font-size:0.82rem;color:var(--muted)">Host in standby or hwmon inactive</div></div>';
+
+      volts.sort((a, b) => (RAIL_SPECS[a.name]?.order || 99) - (RAIL_SPECS[b.name]?.order || 99));
+      const vt = document.getElementById('voltTbl');
+      vt.innerHTML = volts.length
+        ? volts.map(v => {
+            const sp = RAIL_SPECS[v.name];
+            const ok = sp ? (v.num >= sp.min && v.num <= sp.max) : true;
+            const rangeStr = sp ? `${sp.nom} (${sp.min}..${sp.max})` : 'Calibrated';
+            const badge = ok ? '<span class="tag hi">OK</span>' : '<span class="tag err">ALARM</span>';
+            return `<tr><td><b>${v.name}</b></td><td class="sub">${rangeStr}</td><td class="num">${v.num.toFixed(v.name === 'Vcore' ? 3 : 2)} V</td><td style="text-align:right">${badge}</td></tr>`;
+          }).join('')
+        : '<tr><td colspan="4" style="color:var(--muted)">No host rails (standby)</td></tr>';
+    }
+
+    function renderHwTags(d, ht) {
+      const tags = [];
+      const lines = (d.power_detail || '').split('\n');
+      for (const ln of lines) {
+        const p = ln.split(':');
+        if (p.length < 2) continue;
+        const k = p[0].trim(), v = p.slice(1).join(':').trim();
+        const hi = (v === '1' || v === 'on');
+        tags.push(`<span class="tag ${hi ? 'hi' : 'lo'}">${k}: ${v}</span>`);
+      }
+      tags.push(`<span class="tag">vcd: ${d.vcd || '-'}</span>`);
+      tags.push(`<span class="tag">mux: ${d.bios_mux || '-'}</span>`);
+      document.getElementById('hwTags').innerHTML = tags.join('');
+
+      const coresEl = document.getElementById('cpuCoreTags');
+      if (ht && Array.isArray(ht.cpu_cores) && ht.cpu_cores.length) {
+        coresEl.innerHTML = ht.cpu_cores.map(c => `<span class="tag">${c.label}: <b>${c.c}°C</b></span>`).join('');
+      } else {
+        coresEl.innerHTML = '';
+      }
+    }
+
+    let prevBmcRx = 0, prevBmcTx = 0, prevBmcTs = 0;
+    function renderHostTelemetry(d) {
+      const ht = d.host_telemetry;
+      const agentPill = document.getElementById('hostAgentPill');
+      agentPill.textContent = d.host_fresh && ht ? 'Host Agent: ONLINE (' + (ht.bios?.version || 'coreboot') + ')' : 'Host Agent: offline / standby';
+
+      const hddDot = document.getElementById('hddDot');
+      const hddTxt = document.getElementById('hddTxt');
+      if (d.host_fresh && ht) {
+        const busy = !!ht.hdd_active;
+        hddDot.className = 'dot ' + (busy ? 'hdd-busy' : 'on');
+        hddTxt.textContent = busy ? `HDD: ${ht.hdd_kbs || 0} KB/s` : 'HDD: idle';
+      } else {
+        hddDot.className = 'dot';
+        hddTxt.textContent = 'HDD: -';
+      }
+
+      const bn = d.bmc_nic || {};
+      const now = performance.now();
+      let bmcRate = '-';
+      if (prevBmcTs > 0 && now > prevBmcTs) {
+        const dt = (now - prevBmcTs) / 1000.0;
+        const rk = ((bn.rx_bytes || 0) - prevBmcRx) / 1024.0 / dt;
+        const tk = ((bn.tx_bytes || 0) - prevBmcTx) / 1024.0 / dt;
+        bmcRate = `${Math.max(0, rk).toFixed(1)} / ${Math.max(0, tk).toFixed(1)} KB/s`;
+      }
+      prevBmcRx = bn.rx_bytes || 0; prevBmcTx = bn.tx_bytes || 0; prevBmcTs = now;
+      const nicRows = [`<tr><td><b>bmc:${bn.if || 'eth0'}</b></td><td>${bn.state || '-'} (${bn.speed || '?'}M ${bn.duplex || ''})</td><td><code>${d.ip || bn.mac || '-'}</code></td><td class="num">${bmcRate}</td></tr>`];
+      if (ht && Array.isArray(ht.nics)) {
+        for (const n of ht.nics) {
+          nicRows.push(`<tr><td>host:${n.if}</td><td>${n.state} (${n.speed || '?'}M ${n.duplex || ''})</td><td><code>${n.ip || n.mac}</code></td><td class="num">${n.rx_kbs} / ${n.tx_kbs} KB/s</td></tr>`);
+        }
+      }
+      document.getElementById('nicTbl').innerHTML = nicRows.join('');
+
+      if (ht && Array.isArray(ht.dimms) && ht.dimms.length) {
+        const ecc = ht.ecc || { ce: 0, ue: 0 };
+        document.getElementById('eccTxt').textContent = `ECC CE:${ecc.ce} UE:${ecc.ue}`;
+        document.getElementById('dimmTbl').innerHTML = ht.dimms.map(m =>
+          `<tr><td>${m.slot}</td><td>${m.size} ${m.speed} <span class="sub">${m.part}</span></td><td class="num">${m.temp != null ? m.temp.toFixed(1) + ' °C' : '-'}</td></tr>`
+        ).join('');
+      } else {
+        document.getElementById('eccTxt').textContent = 'ECC: standby';
+        document.getElementById('dimmTbl').innerHTML = '<tr><td colspan="3" style="color:var(--muted)">No host telemetry (standby)</td></tr>';
+      }
+
+      if (ht && Array.isArray(ht.disks) && ht.disks.length) {
+        document.getElementById('diskIoTxt').textContent = `${ht.hdd_iops || 0} IOPS · ${ht.hdd_kbs || 0} KB/s`;
+        document.getElementById('diskTbl').innerHTML = ht.disks.map(dk => {
+          const badge = dk.busy ? '<span class="tag busy">ACT</span>' : '';
+          return `<tr><td><b>${dk.name}</b> ${badge}</td><td>${dk.model || dk.tran} <span class="sub">${dk.size}</span></td><td class="num">${dk.kbs} KB/s</td><td class="num">${dk.temp != null ? dk.temp + ' °C' : '-'}</td></tr>`;
+        }).join('');
+      } else {
+        document.getElementById('diskIoTxt').textContent = 'IOPS: standby';
+        document.getElementById('diskTbl').innerHTML = '<tr><td colspan="4" style="color:var(--muted)">No host telemetry (standby)</td></tr>';
+      }
+
+      if (ht) {
+        const pcie = ht.pcie || [];
+        document.getElementById('pcieCnt').textContent = String(pcie.length);
+        document.getElementById('pcieTxt').textContent = pcie.map(c =>
+          `${c.bdf} ${c.class}: ${c.desc}${c.link ? ' [' + c.link + ']' : ''}${c.driver ? ' (' + c.driver + ')' : ''}`
+        ).join('\n') || '(none)';
+        const com = (ht.serial_lpt || []).join(', ') || 'none';
+        const usb = (ht.usb || []).map(u => `${u.id} ${u.name}`).join(', ') || 'none';
+        document.getElementById('ioInvTxt').textContent = `Serial/LPT: ${com} | USB: ${usb}`;
+      } else {
+        document.getElementById('pcieCnt').textContent = '0';
+        document.getElementById('pcieTxt').textContent = 'Host offline / standby';
+        document.getElementById('ioInvTxt').textContent = `HID: ${d.hid || '-'}`;
+      }
+
+      syncBiosFormFromStatus(d);
+    }
+
+    let biosFormInitialized = false;
+    let lastLiveBios = null;
+    function syncBiosFormFromStatus(d) {
+      const ht = d.host_telemetry;
+      const bc = d.bios_config || {};
+      const badge = document.getElementById('biosSyncBadge');
+      if (bc.pending) { badge.textContent = 'Sync pending...'; badge.style.color = '#fbbf24'; }
+      else if (d.host_fresh && ht?.bios?.options) { badge.textContent = `${ht.bios.vendor || 'coreboot'} ${ht.bios.version || ''} (Synced)`; badge.style.color = 'var(--ok)'; }
+      else { badge.textContent = 'Host offline'; badge.style.color = 'var(--muted)'; }
+      const opts = ht?.bios?.options || bc.desired?.settings;
+      if (opts) {
+        lastLiveBios = opts;
+        if (!biosFormInitialized) { applyOptsToForm(opts); biosFormInitialized = true; }
+      }
+    }
+    function applyOptsToForm(opts) {
+      for (const k of ['hyper_threading','sata_mode','power_on_after_fail','nmi','pch_pcie_enable_rp1','pch_pcie_enable_rp5','BootSplashEnable','Timeout']) {
+        const el = document.getElementById('opt_' + k);
+        if (!el || opts[k] === undefined) continue;
+        const v = (typeof opts[k] === 'object' && opts[k] !== null) ? opts[k].val : opts[k];
+        el.value = String(v);
+      }
+    }
+    function resetBiosFormToLive() { if (lastLiveBios) applyOptsToForm(lastLiveBios); }
+
+    async function saveBiosConfig() {
+      const fields = ['hyper_threading','sata_mode','power_on_after_fail','nmi','pch_pcie_enable_rp1','pch_pcie_enable_rp5','BootSplashEnable','Timeout'];
+      const p = new URLSearchParams();
+      for (const k of fields) p.set(k, document.getElementById('opt_' + k).value);
+      const st = document.getElementById('biosCfgStatusTxt');
+      st.textContent = 'Saving and queuing Coreboot sync...';
+      try {
+        const r = await fetch('/cgi-bin/api?action=bios_config&cmd=set', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: p.toString()
+        });
+        const d = await r.json();
+        st.textContent = d.output || d.error || 'Done';
+        document.getElementById('actionToast').textContent = d.output || 'BIOS config updated';
+        setTimeout(refreshStatus, 2200);
+      } catch (e) { st.textContent = 'BIOS config error: ' + e; }
+    }
+
+    async function refreshStatus() {
+      if (pollBusy) return;
+      pollBusy = true;
+      try {
+        const r = await fetch('/cgi-bin/api?action=status');
+        const d = await r.json();
+        lastStatusData = d;
+        const isOn = (d.power === 'on');
+        document.getElementById('pwrTxt').textContent = (d.power || 'unknown').toUpperCase();
+        document.getElementById('pwrPill').className = 'pill ' + (isOn ? 'on' : 'off');
+        document.getElementById('pwrDot').className = 'dot ' + (isOn ? 'on' : 'off');
+        document.getElementById('postTxt').textContent = (d.postcode || 'none').replace(/^.*\sPOST=/, 'POST=');
+        document.getElementById('ipTxt').textContent = d.ip || '-';
+        document.getElementById('memTxt').textContent = d.mem || '-';
+        document.getElementById('loadTxt').textContent = d.load || '-';
+        document.getElementById('pwrPolicySel').value = d.policy || 'always-off';
+        document.getElementById('uidStateTxt').textContent = 'UID: ' + (d.uid === '1' ? 'ACTIVE' : 'off');
+        document.getElementById('isoStatusTxt').textContent = 'LUN: ' + (d.iso || '(unbound)');
+        document.getElementById('svcSummaryTxt').textContent =
+          'KVMD: ' + (d.kvmd || '-') + ' | IPMID: ' + (d.ipmid || '-') + ' | WDT: ' + (d.wdt || '-');
+        document.getElementById('selTxt').textContent = d.sel || '(SEL empty)';
+        document.getElementById('rawSensorsTxt').textContent = (d.sensors || '') + '\n\n' + (d.peci || '');
+
+        const nbd = d.iso_nbd || {};
+        const nbdB = document.getElementById('nbdBadge');
+        nbdB.textContent = nbd.active ? `NBD: ${Math.round((nbd.size || 0) / 1048576)} MiB` : 'NBD: idle';
+        nbdB.style.color = nbd.active ? 'var(--ok)' : 'var(--muted)';
+
+        const pMatch = (d.peci || '').match(/:\s*[+-]?(\d+(?:\.\d+)?)\s*(?:°?C)?\s*$/);
+        if (pMatch) {
+          const val = parseFloat(pMatch[1]);
+          document.getElementById('peciSummaryTxt').textContent = 'PECI: ' + (val > 250 ? (val / 1000).toFixed(1) : val.toFixed(1)) + ' °C';
+        } else {
+          document.getElementById('peciSummaryTxt').textContent = d.peci || 'PECI: idle';
+        }
+
+        const fm = (d.fan_mode || 'standard').trim();
+        document.getElementById('fanModeBadge').textContent = fm.toUpperCase();
+        document.querySelectorAll('.fan-mode-btn').forEach(b => b.classList.toggle('active', b.dataset.mode === fm));
+
+        const sel = document.getElementById('isoFileSel');
+        const files = (d.iso_files || '').trim().split(/\r?\n/).filter(Boolean);
+        const prevVal = sel.value;
+        sel.innerHTML = files.length
+          ? files.map(f => `<option value="${f}">${f.replace(/^\/mnt\/iso\//, '[share] ').replace(/^\/tmp\/iso\//, '[ram] ')}</option>`).join('')
+          : '<option value="">(no ISOs on share or /tmp/iso)</option>';
+        if (prevVal && files.includes(prevVal)) sel.value = prevVal;
+
+        const sh = d.iso_share || {};
+        const badge = document.getElementById('isoShareBadge');
+        badge.textContent = sh.mounted ? `mounted (${sh.type || 'share'})` : (sh.target ? 'configured' : 'share: off');
+        badge.style.color = sh.mounted ? 'var(--ok)' : 'var(--muted)';
+        if (!shareInputsInit && sh.type) {
+          document.getElementById('isoShareType').value = sh.type;
+          document.getElementById('isoShareTarget').value = sh.target || '';
+          document.getElementById('isoShareUser').value = sh.user || '';
+          toggleShareFields();
+          shareInputsInit = true;
+        }
+
+        parseSensors(d.sensors, d.peci);
+        renderHwTags(d, d.host_telemetry);
+        renderHostTelemetry(d);
+        if (currentView === 'gpio') refreshBmcHw();
+        if (currentView === 'arch') updateArchLiveBadges();
+      } catch (e) {
+        document.getElementById('actionToast').textContent = 'Status poll error: ' + e;
+      } finally {
+        pollBusy = false;
+      }
+    }
+
+    async function apiPost(action, cmd, ask, arg) {
+      if (ask && !confirm(`Execute "${action}:${cmd}" on Supermicro X9SCM-F?`)) return;
+      const toast = document.getElementById('actionToast');
+      toast.textContent = `Running ${action}:${cmd}...`;
+      let url = '/cgi-bin/api?action=' + encodeURIComponent(action) + '&cmd=' + encodeURIComponent(cmd);
+      if (arg !== undefined && arg !== '') url += '&arg=' + encodeURIComponent(arg);
+      try {
+        const r = await fetch(url, { method: 'POST' });
+        const d = await r.json();
+        toast.textContent = `${cmd}: ${d.output || d.error || 'done'}`;
+        setTimeout(refreshStatus, 450);
+      } catch (e) { toast.textContent = `Command failed: ${e}`; }
+    }
+
+    function setPowerPolicy() { apiPost('power', 'policy', false, document.getElementById('pwrPolicySel').value); }
+    let shareInputsInit = false;
+    function toggleShareFields() {
+      const t = document.getElementById('isoShareType').value;
+      document.getElementById('isoSmbCredRow').style.display = (t === 'cifs') ? 'flex' : 'none';
+      document.getElementById('isoShareTarget').placeholder = (t === 'cifs') ? '//192.168.1.17/iso' : '192.168.1.17:/mnt/Heavy/iso';
+    }
+    async function connectIsoShare() {
+      const type = document.getElementById('isoShareType').value;
+      const target = document.getElementById('isoShareTarget').value.trim();
+      const user = document.getElementById('isoShareUser').value.trim();
+      const pass = document.getElementById('isoSharePass').value;
+      if (!target) return;
+      document.getElementById('actionToast').textContent = `Mounting ${type.toUpperCase()} share...`;
+      try {
+        const r = await fetch('/cgi-bin/api?action=iso&cmd=share_set', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({ type, target, user, pass }).toString()
+        });
+        const d = await r.json();
+        document.getElementById('actionToast').textContent = `share_set: ${d.output || d.error || 'done'}`;
+        document.getElementById('isoSharePass').value = '';
+        setTimeout(refreshStatus, 350);
+      } catch (e) { document.getElementById('actionToast').textContent = `Share mount failed: ${e}`; }
+    }
+    function disconnectIsoShare() { apiPost('iso', 'share_unmount', true); }
+    function mountIsoUrl() { const u = document.getElementById('isoUrl').value.trim(); if (u) apiPost('iso', 'mount-url', false, u); }
+    function mountCachedIso() { const f = document.getElementById('isoFileSel').value.trim(); if (f) apiPost('iso', 'mount', false, f); }
+    function applyManualPwm() { apiPost('fan', 'set', false, `${document.getElementById('pwmChan').value}:${document.getElementById('pwmSlider').value}`); }
+    function copySol() {
+      const cmd = `nc ${location.hostname || '192.168.1.12'} 2200`;
+      if (navigator.clipboard) navigator.clipboard.writeText(cmd).catch(() => {});
+      document.getElementById('actionToast').textContent = `CLI SOL: ${cmd}`;
+    }
+
+    async function loadBmcCfg() {
+      try {
+        const r = await fetch('/cgi-bin/api?action=bmc_cfg');
+        const d = await r.json();
+        if (!d || !d.ok) return;
+        document.getElementById('bmcNetPre').textContent = d.net || '-';
+        const mMode = (d.net || '').match(/Configured mode:\s*(dedicated|shared|failover)\s+\(VLAN:\s*([^)]+)\)/);
+        if (mMode) {
+          document.getElementById('bmcNetModeSel').value = mMode[1];
+          document.getElementById('bmcVlanInp').value = mMode[2];
+        }
+        const b = document.getElementById('bmcIntruBadge');
+        b.textContent = d.intrusion || '-';
+        b.style.color = /ALERT/i.test(d.intrusion || '') ? '#f87171' : 'var(--ok)';
+        document.getElementById('bmcFruPre').textContent = `Intrusion: ${d.intrusion}\n\nFRU:\n${d.fru}\n\nConfig Flash (mtd4):\n${d.config}`;
+      } catch (_) {}
+    }
+    async function bmcCfgAct(cmd, ask, arg) {
+      await apiPost('bmc_cfg', cmd, ask, arg);
+      setTimeout(loadBmcCfg, 400);
+    }
+    function applyBmcNetMode() { bmcCfgAct('net_mode', true, document.getElementById('bmcNetModeSel').value); }
+    function applyBmcVlan() { bmcCfgAct('net_vlan', true, document.getElementById('bmcVlanInp').value.trim() || 'off'); }
+
+    async function uploadBmcFw(mode) {
+      const inp = document.getElementById('bmcFwFile'), st = document.getElementById('bmcFwStatusTxt');
+      if (!inp.files?.length) { st.textContent = 'Select buildroot-bmc-payload-0x180000.bin first.'; return; }
+      const file = inp.files[0];
+      if (file.size < 131072 || file.size > 11010048 || (file.size % 65536) !== 0) {
+        st.textContent = `Invalid size: ${file.size} B (64 KiB aligned, <= 10.5 MiB).`; return;
+      }
+      let url = `/cgi-bin/bmc-fw-upload?mode=${encodeURIComponent(mode)}`;
+      if (mode === 'flash') {
+        if (prompt(`WARNING: Writing "${file.name}" (${file.size} B) to BMC mtd3.\nHost MUST be OFF.\nType FLASH_BMC_FW to confirm:`) !== 'FLASH_BMC_FW') {
+          st.textContent = 'BMC update cancelled.'; return;
+        }
+        url += '&confirm=FLASH_BMC_FW';
+      }
+      st.textContent = `${mode === 'flash' ? 'Uploading' : 'Validating'} ${file.name}...`;
+      try {
+        const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file });
+        const d = await r.json();
+        if (!d.ok) { st.textContent = `ERROR: ${d.error || 'failed'}`; return; }
+        if (mode === 'stage') { st.textContent = `VALIDATED: SHA256=${d.sha256}`; return; }
+        st.textContent = `Flashing mtd3 (SHA256=${d.sha256})...`;
+        for (let i = 0; i < 160; i++) {
+          await new Promise(res => setTimeout(res, 3000));
+          const pr = await fetch('/cgi-bin/api?action=fw_progress');
+          const pd = await pr.json();
+          const fl = pd.flash || {};
+          const tail = (pd.log || '').split('\n').filter(Boolean).slice(-1)[0] || '';
+          if (fl.state === 'done') { st.textContent = `BMC FLASH DONE: SHA256=${fl.sha256}. Safe to Reboot BMC.`; return; }
+          if (fl.state === 'error') { st.textContent = `BMC FLASH ERROR: ${fl.error || tail}`; return; }
+          st.textContent = `Flashing mtd3: ${tail || 'erasing/writing...'}`;
+        }
+      } catch (e) { st.textContent = `Upload failed: ${e}`; }
+    }
+
+    async function rebootBmc() {
+      if (!confirm('Reboot BMC from SPI flash? (Refused if host is ON)')) return;
+      const st = document.getElementById('bmcFwStatusTxt');
+      try {
+        const r = await fetch('/cgi-bin/api?action=bmc_reboot', { method: 'POST' });
+        const d = await r.json();
+        st.textContent = d.output || d.error || 'done';
+        document.getElementById('actionToast').textContent = st.textContent;
+      } catch (e) { st.textContent = 'BMC reboot error: ' + e; }
+    }
+
+    /* ================= WEB SOL TERMINAL (ws://:2201 -> ser2net :2200) ================= */
+    const solScreen = document.getElementById('solScreen');
+    const solStatusPill = document.getElementById('solStatusPill');
+    const solConnBtn = document.getElementById('solConnBtn');
+    const solBytesTxt = document.getElementById('solBytesTxt');
+    let solWs = null, solRxB = 0, solTxB = 0;
+    let solTextBuf = '';
+    const solDec = new TextDecoder('utf-8', { fatal: false });
+    const solEnc = new TextEncoder();
+
+    function toggleSolConn() {
+      if (solWs && (solWs.readyState === WebSocket.OPEN || solWs.readyState === WebSocket.CONNECTING)) {
+        solWs.close();
+      } else {
+        connectSol();
+      }
+    }
+    function connectSol() {
+      if (solWs) { try { solWs.onclose = null; solWs.close(); } catch (_) {} }
+      const host = location.hostname || '192.168.1.12';
+      solStatusPill.textContent = 'SOL: connecting...';
+      solStatusPill.className = 'pill';
+      solConnBtn.textContent = 'Cancel';
+      solWs = new WebSocket('ws://' + host + ':2201/');
+      solWs.binaryType = 'arraybuffer';
+      solWs.onopen = () => {
+        solStatusPill.textContent = 'SOL: LIVE (:2201 -> ttyS1 COM3)';
+        solStatusPill.className = 'pill on';
+        solConnBtn.textContent = 'Disconnect';
+        solConnBtn.className = 'danger';
+        if (!solTextBuf || solTextBuf.startsWith('Click "Connect SOL"')) { solTextBuf = ''; solScreen.textContent = ''; }
+        appendSolText('\r\n--- Connected to Host COM3 SOL (/dev/ttyS1 @ 115200 8N1) ---\r\n');
+        solScreen.focus();
+      };
+      solWs.onmessage = (ev) => {
+        const u8 = new Uint8Array(ev.data);
+        solRxB += u8.length;
+        appendSolText(solDec.decode(u8, { stream: true }));
+        solBytesTxt.textContent = `RX: ${solRxB} B · TX: ${solTxB} B`;
+      };
+      solWs.onclose = () => {
+        solStatusPill.textContent = 'SOL: disconnected';
+        solStatusPill.className = 'pill off';
+        solConnBtn.textContent = 'Connect SOL';
+        solConnBtn.className = 'ok';
+      };
+      solWs.onerror = () => {
+        solStatusPill.textContent = 'SOL: error';
+        solStatusPill.className = 'pill off';
+      };
+    }
+
+    function appendSolText(chunk) {
+      let clean = chunk.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, (seq) => {
+        if (seq === '\x1b[2J' || seq === '\x1b[H\x1b[2J') { solTextBuf = ''; return ''; }
+        return '';
+      });
+      clean = clean.replace(/\x1b\][^\x07]*\x07/g, '');
+      for (let i = 0; i < clean.length; i++) {
+        const ch = clean[i];
+        if (ch === '\x08' || ch === '\x7f') {
+          if (solTextBuf.length > 0 && solTextBuf[solTextBuf.length - 1] !== '\n') {
+            solTextBuf = solTextBuf.slice(0, -1);
+          }
+        } else if (ch === '\r') {
+          // Strip CR before LF cleanly
+        } else {
+          solTextBuf += ch;
+        }
+      }
+      if (solTextBuf.length > 120000) solTextBuf = solTextBuf.slice(-90000);
+      solScreen.textContent = solTextBuf;
+      if (document.getElementById('solAutoScroll').checked) {
+        solScreen.scrollTop = solScreen.scrollHeight;
+      }
+    }
+    function solSendStr(s) {
+      if (!solWs || solWs.readyState !== WebSocket.OPEN) return;
+      const b = solEnc.encode(s);
+      solTxB += b.length;
+      solWs.send(b);
+      solBytesTxt.textContent = `RX: ${solRxB} B · TX: ${solTxB} B`;
+    }
+    function solClear() { solTextBuf = ''; solScreen.textContent = ''; }
+    function solCopy() {
+      if (navigator.clipboard) navigator.clipboard.writeText(solTextBuf).catch(() => {});
+      document.getElementById('actionToast').textContent = 'SOL terminal log copied.';
+    }
+    solScreen.addEventListener('keydown', (e) => {
+      if (!solWs || solWs.readyState !== WebSocket.OPEN) return;
+      if (e.ctrlKey && e.key.toLowerCase() === 'v') return;
+      const map = {
+        Enter: '\r', Backspace: '\x7f', Tab: '\t', Escape: '\x1b',
+        ArrowUp: '\x1b[A', ArrowDown: '\x1b[B', ArrowRight: '\x1b[C', ArrowLeft: '\x1b[D',
+        Home: '\x1b[H', End: '\x1b[F', Delete: '\x1b[3~', PageUp: '\x1b[5~', PageDown: '\x1b[6~',
+        F1: '\x1bOP', F2: '\x1bOQ', F3: '\x1bOR', F4: '\x1bOS',
+      };
+      if (map[e.key]) { e.preventDefault(); solSendStr(map[e.key]); return; }
+      if (e.ctrlKey && e.key.length === 1) {
+        const code = e.key.toUpperCase().charCodeAt(0);
+        if (code >= 64 && code <= 95) { e.preventDefault(); solSendStr(String.fromCharCode(code - 64)); return; }
+      }
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.length === 1) {
+        e.preventDefault();
+        solSendStr(e.key);
+      }
+    });
+    solScreen.addEventListener('paste', (e) => {
+      if (!solWs || solWs.readyState !== WebSocket.OPEN) return;
+      e.preventDefault();
+      const txt = (e.clipboardData || window.clipboardData).getData('text');
+      if (txt) solSendStr(txt.replace(/\r?\n/g, '\r'));
+    });
+
+    /* ================= LIVE GPIO & BMC TELEMETRY ================= */
+    const GPIO_DEFS = [
+      { b:0, bit:1,  name:'host-reset-control-n', dir:'OUT', note:(i)=> i===0 ? 'RESET ASSERTED' : 'idle (high)' },
+      { b:0, bit:7,  name:'OVT',                  dir:'IN',  note:(i)=> i===1 ? 'normal' : 'OVERHEAT ASSERTED' },
+      { b:0, bit:11, name:'power-chassis-good',   dir:'IN',  note:(i)=> i===1 ? 'HOST S0 (ON)' : 'HOST S5 (OFF)' },
+      { b:0, bit:12, name:'power-chassis-ctrl-n', dir:'OUT', note:(i)=> i===0 ? 'PWRBTN PRESSED' : 'idle (released)' },
+      { b:0, bit:13, name:'host-reset-in',        dir:'IN',  note:(i)=> i===1 ? 'reset sense HIGH' : 'reset sense LOW' },
+      { b:0, bit:14, name:'uid-button',           dir:'IN',  note:(i)=> i===1 ? 'button pressed' : 'released' },
+      { b:1, bit:4,  name:'led-heartbeat',        dir:'OUT', note:(i)=> i===0 ? 'LED ON' : 'LED OFF' },
+      { b:1, bit:6,  name:'host-nmi-n',           dir:'OUT', note:(i)=> i===0 ? 'NMI ASSERTED' : 'idle (high)' },
+      { b:1, bit:7,  name:'led-uid',              dir:'OUT', note:(i)=> i===1 ? 'UID LED ON' : 'UID LED OFF' },
+      { b:4, bit:0,  name:'stock-aten-spi-mux',   dir:'OUT', note:(i)=> i===0 ? 'LOW (0) — stock BIOS mux pin (unverified on X9SCM-F PCB)' : 'HIGH (1) — stock BIOS mux pin (unverified on X9SCM-F PCB)' },
+      { b:5, bit:1,  name:'hwm-i2c-ready',        dir:'IN',  note:(i)=> i===1 ? 'ready' : '0 (board uses gpio0.11)' },
+      { b:5, bit:3,  name:'led-overheat',         dir:'OUT', note:(i)=> i===0 ? 'LED ON' : 'LED OFF' },
+    ];
+
+    let hwBusy = false;
+    async function refreshBmcHw() {
+      if (hwBusy) return;
+      hwBusy = true;
+      try {
+        const r = await fetch('/cgi-bin/api?action=bmc_hw');
+        const hw = await r.json();
+        if (!hw || !hw.ok) return;
+
+        const banks = (hw.gpio && hw.gpio.banks) || [];
+        const bmap = {};
+        for (const bk of banks) {
+          bmap[bk.bank] = {
+            dir: parseInt(bk.dir, 16) >>> 0,
+            out: parseInt(bk.out, 16) >>> 0,
+            in:  parseInt(bk.in, 16) >>> 0,
+            raw: bk
+          };
+        }
+
+        document.getElementById('gpioMapTbl').innerHTML = GPIO_DEFS.map(g => {
+          const b = bmap[g.b] || { dir:0, out:0, in:0 };
+          const dBit = (b.dir >>> g.bit) & 1;
+          const oBit = (b.out >>> g.bit) & 1;
+          const iBit = (b.in  >>> g.bit) & 1;
+          const dirLbl = dBit ? '<span class="tag">OUT</span>' : '<span class="tag lo">IN</span>';
+          const inLbl = iBit ? '<span class="tag hi">1 (HI)</span>' : '<span class="tag lo">0 (LO)</span>';
+          return `<tr><td><code>gpio${g.b}.${g.bit}</code></td><td><b>${g.name}</b></td><td>${dirLbl} <span class="sub">(${g.dir})</span></td><td class="num">${oBit}</td><td>${inLbl}</td><td>${g.note(iBit)}</td></tr>`;
+        }).join('');
+
+        document.getElementById('gpioBankGrid').innerHTML = banks.map(bk => {
+          const dv = parseInt(bk.dir, 16) >>> 0;
+          const iv = parseInt(bk.in, 16) >>> 0;
+          let cells = '';
+          for (let bit = 15; bit >= 0; bit--) {
+            const hi = (iv >>> bit) & 1;
+            const out = (dv >>> bit) & 1;
+            cells += `<div class="bit-cell ${hi ? 'hi' : ''} ${out ? 'out' : ''}" title="gpio${bk.bank}.${bit} IN=${hi} DIR=${out?'OUT':'IN'}">${bit}</div>`;
+          }
+          return `<div class="gpio-bank-card"><div class="lbl"><b>GPIO${bk.bank}</b> <code>IN=${bk.in} OUT=${bk.out} DIR=${bk.dir}</code></div><div class="bit-row">${cells}</div></div>`;
+        }).join('');
+
+        const soc = hw.soc || {};
+        document.getElementById('bmcPdTxt').textContent = `PDID ${soc.pdid || '-'} · ${soc.kernel || '-'}`;
+        const memPairs = {};
+        (soc.mem || '').trim().split(/\s+/).forEach(p => {
+          const kv = p.split(':');
+          if (kv.length === 2) memPairs[kv[0]] = Math.round(parseInt(kv[1], 10) / 1024);
+        });
+        document.getElementById('bmcSocGrid').innerHTML = [
+          `<div class="metric"><div class="lbl"><span>Uptime / Load</span><span>ARM926EJ-S</span></div><div class="val ok">${soc.uptime || '-'} <span class="sub">(${soc.load || '-'})</span></div></div>`,
+          `<div class="metric"><div class="lbl"><span>RAM Avail / Total</span><span>CMA Free</span></div><div class="val">${memPairs.MemAvailable || '-'}/${memPairs.MemTotal || '-'} MiB <span class="sub">(CMA ${memPairs.CmaFree || '-'}/${memPairs.CmaTotal || '-'}M)</span></div></div>`,
+          `<div class="metric"><div class="lbl"><span>SOL Route (SPSWC)</span><span>0xb0000038</span></div><div class="val"><code>${soc.spswc || '-'}</code></div></div>`,
+          `<div class="metric"><div class="lbl"><span>Daemons</span><span>Live</span></div><div class="val" style="font-size:0.78rem">KVMD / IPMID / SOLD / SER2NET</div></div>`
+        ].join('');
+        document.getElementById('bmcMtdPre').textContent = `MTD: ${soc.mtd || '-'}\nFS:  ${soc.fs || '-'}`;
+
+        const per = hw.peripherals || {};
+        const svc = hw.services || {};
+        const ttyLines = (per.serial || '').split('\n').filter(l => /^[0-3]:/.test(l));
+        const ht = lastStatusData?.host_telemetry;
+        const comRows = [];
+        for (const l of ttyLines) {
+          const idx = l[0];
+          const role = idx === '0' ? 'BMC Debug Console (R1247/R1162)' : (idx === '1' ? 'BMC SOL UART <-> Host COM3 (0x3e8)' : 'Unused UART');
+          const bridge = idx === '1' ? `ser2net ${svc.ser2net || '-'} / WS ${svc.bmc_sold || '-'}` : 'agetty / console=ttyS0';
+          comRows.push(`<tr><td><code>bmc:ttyS${idx}</code></td><td>${role}</td><td>${bridge}</td><td class="num"><code>${l.replace(/^\d+:\s*/,'')}</code></td></tr>`);
+        }
+        if (ht && Array.isArray(ht.serial_lpt)) {
+          comRows.push(`<tr><td><b>host:COM</b></td><td>C204 LPC GEN1/GEN4</td><td>Host OS enumerated ports</td><td class="num"><code>${ht.serial_lpt.join(', ')}</code></td></tr>`);
+        }
+        document.getElementById('comStatusTbl').innerHTML = comRows.join('') || '<tr><td colspan="4">No UART telemetry</td></tr>';
+
+        document.getElementById('bmcVcdModeTxt').textContent = `VCD=${per.vcd_mode || '-'}`;
+        document.getElementById('bmcPeriphTbl').innerHTML = [
+          `<tr><td><b>VCD + GFXI</b></td><td><code>/dev/vcd0</code> (${per.gfxi_dispst || '-'})</td><td>mode=<code>${per.vcd_mode}</code> stat=<code>${per.vcd_stat}</code></td></tr>`,
+          `<tr><td><b>I2C / HWM</b></td><td><code>i2c-2 @ 0x2d</code></td><td>${per.nct6776 || '-'}</td></tr>`,
+          `<tr><td><b>USB Gadget</b></td><td><code>udc0 @ 0xb0005000</code></td><td>${per.udc || '-'} · ${per.hid || '-'} · NBD:${per.nbd || '-'}</td></tr>`,
+          `<tr><td><b>LPC KCS / BPC</b></td><td><code>0x0ca2 / Port 0x80</code></td><td>${per.kcs || '-'} · BPC last=<code>${per.bpc_port80 || '-'}</code></td></tr>`,
+          `<tr><td><b>Ethernet MAC</b></td><td><code>eth0</code></td><td>${per.eth0 || '-'}</td></tr>`,
+        ].join('');
+
+        const scale = parseFloat(per.adc_scale || '2.0');
+        document.getElementById('adcScaleTxt').textContent = `${scale.toFixed(1)} mV / LSB (10-bit)`;
+        const adcItems = (per.adc || '').trim().split(/\s+/).filter(Boolean);
+        document.getElementById('adcTbl').innerHTML = adcItems.map(it => {
+          const m = it.match(/^(ch\d+):(\d+)$/);
+          if (!m) return '';
+          const raw = parseInt(m[2], 10);
+          return `<tr><td><code>${m[1]}</code></td><td class="num">${raw}</td><td class="num">${(raw * scale).toFixed(1)} mV</td><td class="sub">SoC ADC strap</td></tr>`;
+        }).join('') || '<tr><td colspan="4">ADC unavailable</td></tr>';
+      } catch (_) {}
+      finally { hwBusy = false; }
+    }
+
+    /* ================= HARDWARE ARCHITECTURE SVG DIAGRAMS ================= */
+    let archMode = 'overview';
+    let archZoom = 1.0;
+    function selectArch(mode, btn) {
+      archMode = mode;
+      document.querySelectorAll('.arch-view-btn').forEach(b => b.classList.remove('active'));
+      if (btn) btn.classList.add('active');
+      renderArchSvg();
+    }
+    function setArchZoom(z) {
+      archZoom = z;
+      const svg = document.querySelector('#archSvgHost svg');
+      if (svg) {
+        const vb = svg.viewBox.baseVal;
+        const bw = (vb && vb.width) ? vb.width : 1200;
+        const bh = (vb && vb.height) ? vb.height : 700;
+        svg.style.width = Math.round(bw * archZoom) + 'px';
+        svg.style.height = Math.round(bh * archZoom) + 'px';
+      }
+    }
+    function updateArchLiveBadges() {
+      const d = lastStatusData;
+      const el = document.getElementById('archLiveBadges');
+      if (!d) { el.innerHTML = ''; return; }
+      const pwrOn = d.power === 'on';
+      el.innerHTML = [
+        `<span class="tag ${pwrOn ? 'hi' : 'lo'}">Host Power: ${(d.power || '-').toUpperCase()}</span>`,
+        `<span class="tag">POST: ${d.postcode || '-'}</span>`,
+        `<span class="tag">GPIO4.0 (stock mux pin, PCB unverified): ${d.bios_mux || '-'}</span>`,
+        `<span class="tag">${d.vcd || '-'}</span>`,
+        `<span class="tag">${d.hid || '-'}</span>`,
+        `<span class="tag">${d.peci || '-'}</span>`,
+        `<span class="tag">${solWs && solWs.readyState === 1 ? 'SOL: CONNECTED (:2201)' : 'SOL: ready (:2200/:2201)'}</span>`
+      ].join('');
+    }
+    function renderArchSvg() {
+      updateArchLiveBadges();
+      const svgs = {
+        overview: `<svg class="arch-svg" viewBox="0 0 1240 720" width="1240" height="720" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <marker id="arw" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,1 L10,5 L0,9 z" fill="#38bdf8"/></marker>
+            <marker id="arwG" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,1 L10,5 L0,9 z" fill="#22c55e"/></marker>
+            <marker id="arwD" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,1 L10,5 L0,9 z" fill="#f59e0b"/></marker>
+          </defs>
+          <!-- Column Containers (Zero overlap, aligned horizontal signal bands) -->
+          <rect x="16" y="14" width="360" height="692" rx="10" fill="#0d1527" stroke="#0284c7" stroke-width="2"/>
+          <text x="30" y="38" fill="#7dd3fc" font-size="14" font-weight="700">BMC DOMAIN: Nuvoton WPCM450R (192.168.1.12)</text>
+          <text x="30" y="55" fill="#94a3b8" font-size="11">ARM926EJ-S 180MHz · 128MiB DDR2 (top 16MiB VGA)</text>
+
+          <rect x="456" y="14" width="328" height="692" rx="10" fill="#0d1527" stroke="#f59e0b" stroke-width="2"/>
+          <text x="470" y="38" fill="#fcd34d" font-size="14" font-weight="700">MOTHERBOARD GLUE (X9SCM-F)</text>
+          <text x="470" y="55" fill="#94a3b8" font-size="11">Board buses, isolators, Super I/O &amp; front panel</text>
+
+          <rect x="864" y="14" width="360" height="692" rx="10" fill="#0d1527" stroke="#22c55e" stroke-width="2"/>
+          <text x="878" y="38" fill="#86efac" font-size="14" font-weight="700">HOST DOMAIN: Xeon E3-1280 v2 + C204 PCH</text>
+          <text x="878" y="55" fill="#94a3b8" font-size="11">Coreboot supermicro/x9scm_f + TrueNAS 25.10.8 (.17)</text>
+
+          <!-- BAND 1 (y=72..162): SPI Flash & BIOS Path -->
+          <rect x="30" y="72" width="332" height="90" rx="6" fill="#17223b" stroke="#283857"/>
+          <text x="42" y="93" fill="#e2e8f0" font-size="12" font-weight="700">FIU CS0: 16MiB MX25L12805D (U63)</text>
+          <text x="42" y="111" fill="#cbd5e1" font-size="10.5">mtd1 UBoot | mtd2 /nv | mtd3 rootfs | mtd4 JFFS2</text>
+          <text x="42" y="129" fill="#94a3b8" font-size="10.5">FIU CS3 not wired to Host U3 on X9SCM-F PCB</text>
+          <text x="42" y="147" fill="#94a3b8" font-size="10">GPIO4.0 = stock BIOS mux pin (PCB trace unverified)</text>
+
+          <rect x="470" y="72" width="300" height="90" rx="6" fill="#17223b" stroke="#f59e0b"/>
+          <text x="482" y="93" fill="#fcd34d" font-size="12" font-weight="700">U3 W25Q64 (8MiB) + U142 + J29/J31</text>
+          <text x="482" y="111" fill="#cbd5e1" font-size="10.5">U142 (74CBTLV3125): 1:1 FET isolator PCH &lt;-&gt; U3</text>
+          <text x="482" y="129" fill="#86efac" font-size="10.5">0x400000..0x7fffff: Coreboot + EDK2 (FREG1)</text>
+          <text x="482" y="147" fill="#94a3b8" font-size="10">J31 (+open J29) or SOIC-8 clip for external recovery</text>
+
+          <rect x="878" y="72" width="332" height="90" rx="6" fill="#17223b" stroke="#22c55e"/>
+          <text x="890" y="93" fill="#86efac" font-size="12" font-weight="700">C204 PCH SPI Controller (00:1f.0)</text>
+          <text x="890" y="111" fill="#cbd5e1" font-size="10.5">BIOS_CNTL=0x09 (PR0..PR4=0, FREG1 RW in-band)</text>
+          <text x="890" y="129" fill="#cbd5e1" font-size="10.5">SPS ME 2.2.0.49 locked (FLMSTR1=0x1a1b0000)</text>
+          <text x="890" y="147" fill="#94a3b8" font-size="10">Flash updates via Host flashrom --ifd -i bios</text>
+
+          <line x1="362" y1="117" x2="470" y2="117" stroke="#f59e0b" stroke-width="2" stroke-dasharray="5,4"/>
+          <text x="416" y="109" text-anchor="middle" fill="#fcd34d" font-size="9.5">no CS3</text>
+          <line x1="770" y1="117" x2="878" y2="117" stroke="#22c55e" stroke-width="2" marker-start="url(#arwG)" marker-end="url(#arwG)"/>
+          <text x="824" y="109" text-anchor="middle" fill="#86efac" font-size="9.5">SPI CS0#</text>
+
+          <!-- BAND 2 (y=176..266): Video / VCD KVM Path -->
+          <rect x="30" y="176" width="332" height="90" rx="6" fill="#17223b" stroke="#22c55e"/>
+          <text x="42" y="197" fill="#86efac" font-size="12" font-weight="700">VCD + GFXI Engine (/dev/vcd0)</text>
+          <text x="42" y="215" fill="#cbd5e1" font-size="10.5">HW DIFF (0xb0010000) · 4MiB CMA FB (RGB555/565)</text>
+          <text x="42" y="233" fill="#cbd5e1" font-size="10.5">3-thread bmc-kvmd (:5901 WS/RFB RLE555)</text>
+          <text x="42" y="251" fill="#94a3b8" font-size="10">Scalar readl() 64B block-rows · RX never blocks HID</text>
+
+          <rect x="470" y="176" width="300" height="90" rx="6" fill="#17223b" stroke="#283857"/>
+          <text x="482" y="197" fill="#e2e8f0" font-size="12" font-weight="700">Matrox G200eW VGA (102b:0532)</text>
+          <text x="482" y="215" fill="#cbd5e1" font-size="10.5">Integrated PCI32 core inside WPCM450 silicon</text>
+          <text x="482" y="233" fill="#cbd5e1" font-size="10.5">JPG1 (1-2 EN) · Mirrors Rear DB15 VGA identically</text>
+          <text x="482" y="251" fill="#94a3b8" font-size="10">Host S0 mgag200 active -&gt; guard BMC reboot!</text>
+
+          <rect x="878" y="176" width="332" height="90" rx="6" fill="#17223b" stroke="#283857"/>
+          <text x="890" y="197" fill="#e2e8f0" font-size="12" font-weight="700">PCI32 Bridge (00:1e.0) -&gt; 05:03.0</text>
+          <text x="890" y="215" fill="#cbd5e1" font-size="10.5">16MiB VRAM @ 0xef000000 · MMIO @ 0xee800000</text>
+          <text x="890" y="233" fill="#cbd5e1" font-size="10.5">Linux mgag200.ko (fb0 / card0 / vtcon1)</text>
+          <text x="890" y="251" fill="#94a3b8" font-size="10">SERR+ on 00:1e.0 if BMC resets during S0</text>
+
+          <line x1="362" y1="221" x2="470" y2="221" stroke="#22c55e" stroke-width="2" marker-start="url(#arwG)"/>
+          <text x="416" y="213" text-anchor="middle" fill="#86efac" font-size="9.5">Scanout</text>
+          <line x1="770" y1="221" x2="878" y2="221" stroke="#38bdf8" stroke-width="2" marker-start="url(#arw)" marker-end="url(#arw)"/>
+          <text x="824" y="213" text-anchor="middle" fill="#7dd3fc" font-size="9.5">PCI32</text>
+
+          <!-- BAND 3 (y=280..370): USB HID & Virtual Media -->
+          <rect x="30" y="280" width="332" height="90" rx="6" fill="#17223b" stroke="#38bdf8"/>
+          <text x="42" y="301" fill="#7dd3fc" font-size="12" font-weight="700">USB 2.0 UDC0 (0xb0005000) 0557:2221</text>
+          <text x="42" y="319" fill="#cbd5e1" font-size="10.5">/dev/hidg0 (Boot KBD) + /dev/hidg1 (Abs Mouse)</text>
+          <text x="42" y="337" fill="#cbd5e1" font-size="10.5">mass_storage.0 RO (/dev/nbd0 HTTP / NFS / SMB)</text>
+          <text x="42" y="355" fill="#94a3b8" font-size="10">Dedicated async HID thread + flock() + release-all</text>
+
+          <rect x="470" y="280" width="300" height="90" rx="6" fill="#17223b" stroke="#283857"/>
+          <text x="482" y="301" fill="#e2e8f0" font-size="12" font-weight="700">Internal USB2 High-Speed Trace</text>
+          <text x="482" y="319" fill="#cbd5e1" font-size="10.5">Dedicated PCB USB7 differential pair on EHCI #2</text>
+          <text x="482" y="337" fill="#cbd5e1" font-size="10.5">Always powered in S0 · Active even at BIOS F2</text>
+          <text x="482" y="355" fill="#94a3b8" font-size="10">Rear USB0/1 + Internal Type-A USB11</text>
+
+          <rect x="878" y="280" width="332" height="90" rx="6" fill="#17223b" stroke="#283857"/>
+          <text x="890" y="301" fill="#e2e8f0" font-size="12" font-weight="700">Host USB EHCI #2 (00:1a.0) + #1</text>
+          <text x="890" y="319" fill="#cbd5e1" font-size="10.5">Hub 2-1 -&gt; Port 2-1.1 -&gt; ATEN USB Composite</text>
+          <text x="890" y="337" fill="#cbd5e1" font-size="10.5">usbhid (event0/event1) + usb-storage (/dev/sr0)</text>
+          <text x="890" y="355" fill="#86efac" font-size="10">Live ISO verified w/ Debian 13.8 netinst on sr0</text>
+
+          <line x1="362" y1="325" x2="470" y2="325" stroke="#38bdf8" stroke-width="2" marker-start="url(#arw)" marker-end="url(#arw)"/>
+          <text x="416" y="317" text-anchor="middle" fill="#7dd3fc" font-size="9.5">USB D+/D-</text>
+          <line x1="770" y1="325" x2="878" y2="325" stroke="#38bdf8" stroke-width="2" marker-start="url(#arw)" marker-end="url(#arw)"/>
+          <text x="824" y="317" text-anchor="middle" fill="#7dd3fc" font-size="9.5">Port 2-1.1</text>
+
+          <!-- BAND 4 (y=384..474): Sensors, PECI, GPIO & Power Control -->
+          <rect x="30" y="384" width="332" height="90" rx="6" fill="#17223b" stroke="#283857"/>
+          <text x="42" y="405" fill="#e2e8f0" font-size="12" font-weight="700">GPIO0..5 (0xb8003000) &amp; I2C-2</text>
+          <text x="42" y="423" fill="#cbd5e1" font-size="10.5">PWRBTN 0.12 | PWRGD 0.11 | RST 0.1/0.13 | NMI 1.6</text>
+          <text x="42" y="441" fill="#cbd5e1" font-size="10.5">UID 0.14/1.7 | OVT 0.7 | HB 1.4 | i2c-2 @ 0xb8006200</text>
+          <text x="42" y="459" fill="#94a3b8" font-size="10">On-die npcm_adc (0xb8009000) = unmapped straps</text>
+
+          <rect x="470" y="384" width="300" height="90" rx="6" fill="#17223b" stroke="#38bdf8"/>
+          <text x="482" y="405" fill="#7dd3fc" font-size="12" font-weight="700">NCT6776F + JF1 Front Panel</text>
+          <text x="482" y="423" fill="#cbd5e1" font-size="10.5">I2C 0x2d (S0) + LPC 0x2e (GEN1 0x0a00)</text>
+          <text x="482" y="441" fill="#86efac" font-size="10.5">PECI Agent0 + 9 Calibrated Volts + PWM1..3 Fans</text>
+          <text x="482" y="459" fill="#94a3b8" font-size="10">JF1: PWR/RST/UID/NIC + PCH direct HDD_ACT#</text>
+
+          <rect x="878" y="384" width="332" height="90" rx="6" fill="#17223b" stroke="#283857"/>
+          <text x="890" y="405" fill="#e2e8f0" font-size="12" font-weight="700">Xeon PECI + C204 Power / LPC GEN1</text>
+          <text x="890" y="423" fill="#cbd5e1" font-size="10.5">CPU PECI -&gt; NCT6776F Bank 7 Agent0</text>
+          <text x="890" y="441" fill="#cbd5e1" font-size="10.5">GEN1 0x0a00 (HWM 0x0a30) · COM1 0x3f8, COM2 0x2f8</text>
+          <text x="890" y="459" fill="#94a3b8" font-size="10">JPB (BMC EN), JWD (WDT), JPME1/2, JL1</text>
+
+          <line x1="362" y1="429" x2="470" y2="429" stroke="#22c55e" stroke-width="2" marker-start="url(#arwG)" marker-end="url(#arwG)"/>
+          <text x="416" y="421" text-anchor="middle" fill="#86efac" font-size="9.5">i2c-2 / GPIO</text>
+          <line x1="770" y1="429" x2="878" y2="429" stroke="#38bdf8" stroke-width="2" marker-start="url(#arw)" marker-end="url(#arw)"/>
+          <text x="824" y="421" text-anchor="middle" fill="#7dd3fc" font-size="9.5">PECI / LPC</text>
+
+          <!-- BAND 5 (y=488..578): LPC KCS, BPC Port 0x80 & SOL UART -->
+          <rect x="30" y="488" width="332" height="90" rx="6" fill="#17223b" stroke="#22c55e"/>
+          <text x="42" y="509" fill="#86efac" font-size="12" font-weight="700">LPC Slave (KCS1 / BPC) + UARTs</text>
+          <text x="42" y="527" fill="#cbd5e1" font-size="10.5">KCS1 0x0ca2/3 (hwirq 9) + BPC Port 0x80 POST</text>
+          <text x="42" y="545" fill="#cbd5e1" font-size="10.5">ttyS1 (SOL) &lt;-&gt; ser2net :2200 &lt;-&gt; sold :2201</text>
+          <text x="42" y="563" fill="#94a3b8" font-size="10">ttyS0 (Debug) -&gt; R1247 TX / R1162 RX pads</text>
+
+          <rect x="470" y="488" width="300" height="90" rx="6" fill="#17223b" stroke="#283857"/>
+          <text x="482" y="509" fill="#e2e8f0" font-size="12" font-weight="700">33 MHz LPC Bus + Serial Switch</text>
+          <text x="482" y="527" fill="#cbd5e1" font-size="10.5">WPCM450 Super I/O @ 0x164e (GEN2 0x1600)</text>
+          <text x="482" y="545" fill="#cbd5e1" font-size="10.5">WPCM450 SPSWC=2 (Host COM3 &lt;-&gt; BMC ttyS1)</text>
+          <text x="482" y="563" fill="#94a3b8" font-size="10">JTPM 20-pin header exposes full LPC bus</text>
+
+          <rect x="878" y="488" width="332" height="90" rx="6" fill="#17223b" stroke="#283857"/>
+          <text x="890" y="509" fill="#e2e8f0" font-size="12" font-weight="700">Host /dev/ipmi0 &amp; COM3 SOL (ttyS2)</text>
+          <text x="890" y="527" fill="#cbd5e1" font-size="10.5">GEN3 0x0ca0: ipmi_si IPI0001:00 (14 SDRs, 0 alarm)</text>
+          <text x="890" y="545" fill="#cbd5e1" font-size="10.5">GEN4 0x03e0: COM3 0x03e8 IRQ10 (agetty/EDK2)</text>
+          <text x="890" y="563" fill="#94a3b8" font-size="10">UEFI BootSplash / Timeout synced via host agent</text>
+
+          <line x1="362" y1="533" x2="470" y2="533" stroke="#22c55e" stroke-width="2" marker-start="url(#arwG)" marker-end="url(#arwG)"/>
+          <text x="416" y="525" text-anchor="middle" fill="#86efac" font-size="9.5">KCS / SOL</text>
+          <line x1="770" y1="533" x2="878" y2="533" stroke="#38bdf8" stroke-width="2" marker-start="url(#arw)" marker-end="url(#arw)"/>
+          <text x="824" y="525" text-anchor="middle" fill="#7dd3fc" font-size="9.5">LPC GEN2-4</text>
+
+          <!-- BAND 6 (y=592..690): Ethernet, Storage, Memory & Daemons -->
+          <rect x="30" y="592" width="332" height="98" rx="6" fill="#17223b" stroke="#283857"/>
+          <text x="42" y="613" fill="#e2e8f0" font-size="12" font-weight="700">BMC Network &amp; Management Services</text>
+          <text x="42" y="631" fill="#cbd5e1" font-size="10.5">eth0: RTL8201N 100M RMII (0c:c4:7a:47:49:d2)</text>
+          <text x="42" y="649" fill="#cbd5e1" font-size="10.5">httpd :80 · kvmd :5901 · sold :2201 · ipmid :623</text>
+          <text x="42" y="667" fill="#94a3b8" font-size="10">Linux 6.9.0-rc1 · CMA 8MiB · bmc-fan PID monitor</text>
+
+          <rect x="470" y="592" width="300" height="98" rx="6" fill="#17223b" stroke="#283857"/>
+          <text x="482" y="613" fill="#e2e8f0" font-size="12" font-weight="700">Dual Intel GbE, SATA &amp; ECC DDR3</text>
+          <text x="482" y="631" fill="#cbd5e1" font-size="10.5">LAN2 82579LM (JPL2) + LAN1 82574L (JPL1)</text>
+          <text x="482" y="649" fill="#cbd5e1" font-size="10.5">4x ECC UDIMM slots · 6x SATA (P0/1 6G) + T-SGPIO</text>
+          <text x="482" y="667" fill="#94a3b8" font-size="10">LAN Switch (192.168.1.x) · Coreboot WoL PME</text>
+
+          <rect x="878" y="592" width="332" height="98" rx="6" fill="#17223b" stroke="#38bdf8"/>
+          <text x="890" y="613" fill="#7dd3fc" font-size="12" font-weight="700">TrueNAS 25.10.8 + bmc-host-agent</text>
+          <text x="890" y="631" fill="#cbd5e1" font-size="10.5">eno0 (00:19.0) + eno1 (04:00.0) · 32GiB ECC</text>
+          <text x="890" y="649" fill="#cbd5e1" font-size="10.5">AHCI sda Samsung 870 EVO · SMBus 4x jc42/SPD</text>
+          <text x="890" y="667" fill="#94a3b8" font-size="10">POSTs HTTP 2s telemetry -&gt; BMC /cgi-bin/api</text>
+
+          <line x1="362" y1="641" x2="470" y2="641" stroke="#38bdf8" stroke-width="2" marker-start="url(#arw)" marker-end="url(#arw)"/>
+          <text x="416" y="633" text-anchor="middle" fill="#7dd3fc" font-size="9.5">1Gb/100M</text>
+          <line x1="770" y1="641" x2="878" y2="641" stroke="#38bdf8" stroke-width="2" marker-start="url(#arw)" marker-end="url(#arw)"/>
+          <text x="824" y="633" text-anchor="middle" fill="#7dd3fc" font-size="9.5">GbE / I/O</text>
+        </svg>`,
+        host: `<svg class="arch-svg" viewBox="0 0 1120 600" width="1120" height="600" xmlns="http://www.w3.org/2000/svg">
+          <defs><marker id="ha" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#38bdf8"/></marker></defs>
+          <rect x="20" y="20" width="320" height="140" rx="10" fill="#11192e" stroke="#38bdf8" stroke-width="2"/>
+          <text x="36" y="46" fill="#7dd3fc" font-size="14" font-weight="700">Xeon E3-1280 v2 (00:00.0)</text>
+          <text x="36" y="68" fill="#e2e8f0" font-size="11.5">4C / 8T Ivy Bridge Server CPU (8086:0158)</text>
+          <text x="36" y="88" fill="#cbd5e1" font-size="11">coretemp-isa-0000 · PECI -> NCT6776F</text>
+          <text x="36" y="108" fill="#86efac" font-size="11">32 GiB ECC DDR3 (4x8GB @ 0x50..53 / jc42)</text>
+          <text x="36" y="128" fill="#94a3b8" font-size="10.5">00:02.0 IGD: disabled in Coreboot devicetree.cb</text>
+
+          <rect x="420" y="20" width="670" height="140" rx="10" fill="#11192e" stroke="#22c55e" stroke-width="2"/>
+          <text x="436" y="46" fill="#86efac" font-size="14" font-weight="700">CPU PCIe Root Ports (Ivy Bridge PEG)</text>
+          <rect x="436" y="62" width="200" height="80" rx="6" fill="#17223b" stroke="#283857"/><text x="446" y="84" fill="#e2e8f0" font-size="12" font-weight="700">Slot 7 (00:01.0 PEG10)</text><text x="446" y="104" fill="#cbd5e1" font-size="11">PCIe 3.0 x8</text><text x="446" y="124" fill="#94a3b8" font-size="10.5">_SUN 7 in dsdt.asl</text>
+          <rect x="652" y="62" width="200" height="80" rx="6" fill="#17223b" stroke="#283857"/><text x="662" y="84" fill="#e2e8f0" font-size="12" font-weight="700">Slot 6 (00:01.1 PEG11)</text><text x="662" y="104" fill="#cbd5e1" font-size="11">PCIe 3.0 x8</text><text x="662" y="124" fill="#94a3b8" font-size="10.5">_SUN 6 in dsdt.asl</text>
+          <rect x="868" y="62" width="206" height="80" rx="6" fill="#17223b" stroke="#283857"/><text x="878" y="84" fill="#e2e8f0" font-size="12" font-weight="700">Slot 5 (00:06.0 PEG60)</text><text x="878" y="104" fill="#cbd5e1" font-size="11">PCIe 2.0 x4 in x8</text><text x="878" y="124" fill="#94a3b8" font-size="10.5">_SUN 5 in dsdt.asl</text>
+
+          <line x1="340" y1="88" x2="420" y2="88" stroke="#38bdf8" stroke-width="2" marker-end="url(#ha)"/>
+          <line x1="180" y1="160" x2="180" y2="215" stroke="#38bdf8" stroke-width="3" marker-end="url(#ha)"/>
+          <text x="190" y="192" fill="#7dd3fc" font-size="11" font-weight="700">DMI x4 Link</text>
+
+          <rect x="20" y="218" width="1070" height="360" rx="10" fill="#0d1527" stroke="#283857" stroke-width="2"/>
+          <text x="36" y="244" fill="#7dd3fc" font-size="14" font-weight="700">Intel C204 PCH (Cougar Point Server) &amp; Integrated Endpoints</text>
+          <rect x="36" y="262" width="245" height="92" rx="6" fill="#17223b" stroke="#22c55e"/><text x="48" y="284" fill="#86efac" font-size="12" font-weight="700">00:19.0 Intel 82579LM GbE</text><text x="48" y="302" fill="#cbd5e1" font-size="10.5">LAN2 -> eno0 (8086:1502)</text><text x="48" y="318" fill="#cbd5e1" font-size="10.5">IFD GbE EEPROM · JPL2 EN</text><text x="48" y="334" fill="#94a3b8" font-size="10.5">GPE0 PME_B0_EN (bit 13)</text>
+          <rect x="298" y="262" width="250" height="92" rx="6" fill="#17223b" stroke="#22c55e"/><text x="310" y="284" fill="#86efac" font-size="12" font-weight="700">00:1c.0 RP5 -> 04:00.0 82574L</text><text x="310" y="302" fill="#cbd5e1" font-size="10.5">LAN1 -> eno1 (8086:10d3)</text><text x="310" y="318" fill="#cbd5e1" font-size="10.5">Discrete PCIe x1 GbE · JPL1 EN</text><text x="310" y="334" fill="#94a3b8" font-size="10.5">C204 RP1 -> Slot 4 (PCIe 2.0 x4)</text>
+          <rect x="565" y="262" width="250" height="92" rx="6" fill="#17223b" stroke="#38bdf8"/><text x="577" y="284" fill="#7dd3fc" font-size="12" font-weight="700">00:1a.0 EHCI #2 &amp; 00:1d.0 #1</text><text x="577" y="302" fill="#cbd5e1" font-size="10.5">EHCI #2 Hub 2-1 -> Port 2-1.1</text><text x="577" y="318" fill="#cbd5e1" font-size="10.5">BMC 0557:2221 Virtual Media/HID</text><text x="577" y="334" fill="#94a3b8" font-size="10.5">USB0..13 per devicetree.cb</text>
+          <rect x="832" y="262" width="242" height="92" rx="6" fill="#17223b" stroke="#f59e0b"/><text x="844" y="284" fill="#fcd34d" font-size="12" font-weight="700">00:1e.0 PCI32 -> 05:03.0 G200eW</text><text x="844" y="302" fill="#cbd5e1" font-size="10.5">Matrox 102b:0532 (inside WPCM450)</text><text x="844" y="318" fill="#cbd5e1" font-size="10.5">16M VRAM 0xef000000 + MMIO 0xee800000</text><text x="844" y="334" fill="#94a3b8" font-size="10.5">VBIOS 0x000c0000 · VGA + VCD</text>
+
+          <rect x="36" y="372" width="330" height="92" rx="6" fill="#17223b" stroke="#283857"/><text x="48" y="394" fill="#e2e8f0" font-size="12" font-weight="700">00:1f.2 C204 AHCI SATA (8086:1c02)</text><text x="48" y="412" fill="#cbd5e1" font-size="10.5">6 Ports (sata_port_map 0x3f): P0/1 6Gbps, P2..5 3Gbps</text><text x="48" y="428" fill="#cbd5e1" font-size="10.5">sda Samsung 870 EVO 250GB + T-SGPIO1/2</text>
+          <rect x="382" y="372" width="330" height="92" rx="6" fill="#17223b" stroke="#283857"/><text x="394" y="394" fill="#e2e8f0" font-size="12" font-weight="700">00:1f.3 C204 SMBus (I/O 0x0400)</text><text x="394" y="412" fill="#cbd5e1" font-size="10.5">i2c_i801 -> 4x SPD (0x50..53)</text><text x="394" y="428" fill="#cbd5e1" font-size="10.5">4x jc42 DDR3 temp sensors (0x18..0x1b)</text>
+          <rect x="728" y="372" width="346" height="92" rx="6" fill="#17223b" stroke="#f59e0b"/><text x="740" y="394" fill="#fcd34d" font-size="12" font-weight="700">00:1f.0 LPC + SPI + ME/SPS 2.2.0.49</text><text x="740" y="412" fill="#cbd5e1" font-size="10.5">BIOS_CNTL=0x09 | mei1/mei2 disabled in devicetree</text><text x="740" y="428" fill="#cbd5e1" font-size="10.5">W25Q64 on PCH SPI CS0# via U142 isolator</text>
+
+          <rect x="36" y="480" width="1038" height="82" rx="6" fill="#17223b" stroke="#38bdf8"/>
+          <text x="48" y="502" fill="#7dd3fc" font-size="12" font-weight="700">LPC Decode Windows (00:1f.0 GEN1..GEN4)</text>
+          <text x="48" y="522" fill="#cbd5e1" font-size="11">GEN1 0x0a00 (0x100): NCT6776F HWM 0x0a30 &amp; GPIO 0x0a80 (PnP 0x2e: COM1 0x3f8, COM2 0x2f8, PS/2 0x60/64)</text>
+          <text x="48" y="542" fill="#cbd5e1" font-size="11">GEN2 0x1600 (0x100): WPCM450 SIO 0x164e | GEN3 0x0ca0: IPMI KCS 0x0ca2/0x0ca3 | GEN4 0x03e0: COM3 SOL 0x03e8 IRQ10</text>
+        </svg>`,
+        kvm: `<svg class="arch-svg" viewBox="0 0 1120 560" width="1120" height="560" xmlns="http://www.w3.org/2000/svg">
+          <defs><marker id="ka" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#38bdf8"/></marker><marker id="kg" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#22c55e"/></marker></defs>
+          <rect x="20" y="20" width="220" height="520" rx="10" fill="#11192e" stroke="#38bdf8" stroke-width="2"/>
+          <text x="36" y="46" fill="#7dd3fc" font-size="14" font-weight="700">Operator Browser</text>
+          <rect x="34" y="68" width="192" height="82" rx="6" fill="#17223b" stroke="#22c55e"/><text x="44" y="90" fill="#86efac" font-size="12" font-weight="700">WebGL2 RLE555 Canvas</text><text x="44" y="108" fill="#cbd5e1" font-size="10.5">ws://&lt;bmc&gt;:5901 RFB 3.8</text><text x="44" y="124" fill="#94a3b8" font-size="10">Immediate pipelined updates</text>
+          <rect x="34" y="166" width="192" height="72" rx="6" fill="#17223b" stroke="#38bdf8"/><text x="44" y="188" fill="#7dd3fc" font-size="12" font-weight="700">KVM Key / Mouse Input</text><text x="44" y="206" fill="#cbd5e1" font-size="10.5">e.code map + blur auto-release</text><text x="44" y="222" fill="#94a3b8" font-size="10">Separate RX/TX threads</text>
+          <rect x="34" y="254" width="192" height="80" rx="6" fill="#17223b" stroke="#283857"/><text x="44" y="276" fill="#e2e8f0" font-size="12" font-weight="700">HTTP Portal (:80)</text><text x="44" y="294" fill="#cbd5e1" font-size="10.5">Power / Fans / ISO / GPIO</text><text x="44" y="310" fill="#94a3b8" font-size="10">/cgi-bin/api JSON &amp; NBD URL</text>
+          <rect x="34" y="350" width="192" height="80" rx="6" fill="#17223b" stroke="#22c55e"/><text x="44" y="372" fill="#86efac" font-size="12" font-weight="700">Web SOL Terminal</text><text x="44" y="390" fill="#cbd5e1" font-size="10.5">ws://&lt;bmc&gt;:2201 VT100</text><text x="44" y="406" fill="#94a3b8" font-size="10">1-click Connect / Paste / Log</text>
+          <rect x="34" y="446" width="192" height="76" rx="6" fill="#17223b" stroke="#283857"/><text x="44" y="468" fill="#e2e8f0" font-size="12" font-weight="700">ipmitool / LAN (:623)</text><text x="44" y="486" fill="#cbd5e1" font-size="10.5">RMCP IPMI v1.5 UDP</text><text x="44" y="502" fill="#94a3b8" font-size="10">All 14 calibrated SDRs</text>
+
+          <rect x="300" y="20" width="260" height="520" rx="10" fill="#11192e" stroke="#283857" stroke-width="2"/>
+          <text x="316" y="46" fill="#7dd3fc" font-size="14" font-weight="700">BMC Daemons (ARM9 RAM)</text>
+          <rect x="314" y="68" width="232" height="170" rx="6" fill="#17223b" stroke="#22c55e"/><text x="324" y="90" fill="#86efac" font-size="12" font-weight="700">bmc-kvmd (:5901, 2-Thread)</text><text x="324" y="110" fill="#cbd5e1" font-size="10.5">TX Thread: /dev/vcd0 VCD_IOC_CAPTURE</text><text x="324" y="126" fill="#cbd5e1" font-size="10.5">HW DIFF (0xb0010000) -> 32x32 RLE555</text><text x="324" y="150" fill="#7dd3fc" font-size="10.5">RX Thread: poll-free conn_read()</text><text x="324" y="166" fill="#cbd5e1" font-size="10.5">Immediate &lt;1ms hid_send_key/mouse</text><text x="324" y="182" fill="#cbd5e1" font-size="10.5">60x retry keyup + flock() + rel-all</text>
+          <rect x="314" y="254" width="232" height="80" rx="6" fill="#17223b" stroke="#283857"/><text x="324" y="276" fill="#e2e8f0" font-size="12" font-weight="700">httpd + cgi-bin/api + bmc-http-nbd</text><text x="324" y="294" fill="#cbd5e1" font-size="10.5">HTTP Range NBD -> /dev/nbd0 (~1MB RAM)</text><text x="324" y="310" fill="#94a3b8" font-size="10">NFS/SMB RO ISO -> ConfigFS LUN0</text>
+          <rect x="314" y="350" width="232" height="80" rx="6" fill="#17223b" stroke="#22c55e"/><text x="324" y="372" fill="#86efac" font-size="12" font-weight="700">bmc-sold (:2201) + ser2net (:2200)</text><text x="324" y="390" fill="#cbd5e1" font-size="10.5">WS-to-TCP bridge <-> /dev/ttyS1</text><text x="324" y="406" fill="#94a3b8" font-size="10">SPSWC=2 (UART1 <-> Host COM3)</text>
+          <rect x="314" y="446" width="232" height="76" rx="6" fill="#17223b" stroke="#283857"/><text x="324" y="468" fill="#e2e8f0" font-size="12" font-weight="700">bmc-ipmid (:623 &amp; kcs1)</text><text x="324" y="486" fill="#cbd5e1" font-size="10.5">Poll :623 UDP + /dev/ipmi-kcs1</text><text x="324" y="502" fill="#94a3b8" font-size="10">Reads NCT6776F + PECI sysfs</text>
+
+          <rect x="620" y="20" width="220" height="520" rx="10" fill="#11192e" stroke="#f59e0b" stroke-width="2"/>
+          <text x="636" y="46" fill="#fcd34d" font-size="14" font-weight="700">BMC Kernel &amp; Hardware</text>
+          <rect x="634" y="68" width="192" height="90" rx="6" fill="#17223b" stroke="#22c55e"/><text x="644" y="90" fill="#86efac" font-size="12" font-weight="700">wpcm450-vcd.c</text><text x="644" y="108" fill="#cbd5e1" font-size="10">VCD 0xb0018000 (IRQ 22)</text><text x="644" y="124" fill="#cbd5e1" font-size="10">DIFF 0xb0010000 (IDBC HW)</text><text x="644" y="140" fill="#94a3b8" font-size="10">GFXI 0xb8000300 timing</text>
+          <rect x="634" y="174" width="192" height="156" rx="6" fill="#17223b" stroke="#38bdf8"/><text x="644" y="196" fill="#7dd3fc" font-size="12" font-weight="700">USB Gadget 0557:2221</text><text x="644" y="216" fill="#cbd5e1" font-size="10.5">/dev/hidg0 (8B Boot KBD)</text><text x="644" y="234" fill="#cbd5e1" font-size="10.5">/dev/hidg1 (6B Abs Mouse)</text><text x="644" y="256" fill="#cbd5e1" font-size="10.5">mass_storage.0 (CD-ROM RO)</text><text x="644" y="274" fill="#94a3b8" font-size="10">Backing: /dev/nbd0 or /mnt/iso</text>
+          <rect x="634" y="350" width="192" height="80" rx="6" fill="#17223b" stroke="#283857"/><text x="644" y="372" fill="#e2e8f0" font-size="12" font-weight="700">/dev/ttyS1 (UART1)</text><text x="644" y="390" fill="#cbd5e1" font-size="10.5">115200 8N1 (IRQ 23)</text><text x="644" y="406" fill="#94a3b8" font-size="10">Serial Port Switch SPSWC</text>
+          <rect x="634" y="446" width="192" height="76" rx="6" fill="#17223b" stroke="#283857"/><text x="644" y="468" fill="#e2e8f0" font-size="12" font-weight="700">/dev/ipmi-kcs1 &amp; i2c-2</text><text x="644" y="486" fill="#cbd5e1" font-size="10.5">LPC 0x0ca2/0x0ca3</text><text x="644" y="502" fill="#94a3b8" font-size="10">nct6775-i2c @ 0x2d</text>
+
+          <rect x="895" y="20" width="205" height="520" rx="10" fill="#11192e" stroke="#22c55e" stroke-width="2"/>
+          <text x="910" y="46" fill="#86efac" font-size="14" font-weight="700">TrueNAS Host OS</text>
+          <rect x="909" y="68" width="177" height="90" rx="6" fill="#17223b" stroke="#283857"/><text x="919" y="90" fill="#e2e8f0" font-size="12" font-weight="700">mgag200 (05:03.0)</text><text x="919" y="108" fill="#cbd5e1" font-size="10.5">fb0 / tty1 / X11 scanout</text><text x="919" y="124" fill="#94a3b8" font-size="10">1024x768 @ 60Hz</text>
+          <rect x="909" y="174" width="177" height="156" rx="6" fill="#17223b" stroke="#283857"/><text x="919" y="196" fill="#e2e8f0" font-size="12" font-weight="700">EHCI #2 (Port 2-1.1)</text><text x="919" y="216" fill="#cbd5e1" font-size="10.5">usbhid -> event0/event1</text><text x="919" y="236" fill="#cbd5e1" font-size="10.5">usb-storage -> /dev/sr0</text><text x="919" y="256" fill="#86efac" font-size="10">Tested w/ Debian 13.8 ISO</text>
+          <rect x="909" y="350" width="177" height="80" rx="6" fill="#17223b" stroke="#283857"/><text x="919" y="372" fill="#e2e8f0" font-size="12" font-weight="700">/dev/ttyS2 (COM3)</text><text x="919" y="390" fill="#cbd5e1" font-size="10.5">0x03e8 IRQ10 (Coreboot</text><text x="919" y="406" fill="#cbd5e1" font-size="10.5">GEN4 + agetty / EDK2)</text>
+          <rect x="909" y="446" width="177" height="76" rx="6" fill="#17223b" stroke="#283857"/><text x="919" y="468" fill="#e2e8f0" font-size="12" font-weight="700">/dev/ipmi0 (ipmi_si)</text><text x="919" y="486" fill="#cbd5e1" font-size="10.5">IPI0001:00 @ 0xca2</text><text x="919" y="502" fill="#94a3b8" font-size="10">14 SDRs · 0 alarms</text>
+
+          <line x1="226" y1="108" x2="314" y2="108" stroke="#22c55e" stroke-width="2" marker-end="url(#kg)" marker-start="url(#kg)"/>
+          <line x1="226" y1="198" x2="314" y2="198" stroke="#38bdf8" stroke-width="2" marker-end="url(#ka)"/>
+          <line x1="226" y1="294" x2="314" y2="294" stroke="#38bdf8" stroke-width="2" marker-end="url(#ka)"/>
+          <line x1="226" y1="390" x2="314" y2="390" stroke="#22c55e" stroke-width="2" marker-end="url(#kg)" marker-start="url(#kg)"/>
+          <line x1="226" y1="484" x2="314" y2="484" stroke="#38bdf8" stroke-width="2" marker-end="url(#ka)"/>
+          <line x1="546" y1="112" x2="634" y2="112" stroke="#22c55e" stroke-width="2" marker-start="url(#kg)"/>
+          <line x1="546" y1="205" x2="634" y2="205" stroke="#38bdf8" stroke-width="2" marker-end="url(#ka)"/>
+          <line x1="546" y1="294" x2="634" y2="270" stroke="#38bdf8" stroke-width="2" marker-end="url(#ka)"/>
+          <line x1="546" y1="390" x2="634" y2="390" stroke="#22c55e" stroke-width="2" marker-end="url(#kg)" marker-start="url(#kg)"/>
+          <line x1="546" y1="484" x2="634" y2="484" stroke="#38bdf8" stroke-width="2" marker-end="url(#ka)" marker-start="url(#ka)"/>
+          <line x1="826" y1="112" x2="909" y2="112" stroke="#22c55e" stroke-width="2" marker-start="url(#kg)"/>
+          <line x1="826" y1="240" x2="909" y2="240" stroke="#38bdf8" stroke-width="2" marker-end="url(#ka)"/>
+          <line x1="826" y1="390" x2="909" y2="390" stroke="#22c55e" stroke-width="2" marker-end="url(#kg)" marker-start="url(#kg)"/>
+          <line x1="826" y1="484" x2="909" y2="484" stroke="#38bdf8" stroke-width="2" marker-end="url(#ka)" marker-start="url(#ka)"/>
+        </svg>`,
+        spi: `<svg class="arch-svg" viewBox="0 0 1120 560" width="1120" height="560" xmlns="http://www.w3.org/2000/svg">
+          <defs><marker id="sa" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#38bdf8"/></marker></defs>
+          <rect x="20" y="20" width="520" height="250" rx="10" fill="#11192e" stroke="#f59e0b" stroke-width="2"/>
+          <text x="36" y="46" fill="#fcd34d" font-size="14" font-weight="700">Host BIOS SPI &amp; U142 (74CBTLV3125) / J29 / J31</text>
+          <rect x="36" y="64" width="145" height="100" rx="6" fill="#17223b" stroke="#38bdf8"/><text x="46" y="86" fill="#7dd3fc" font-size="12" font-weight="700">C204 PCH SPI</text><text x="46" y="106" fill="#cbd5e1" font-size="10.5">CS0# -> Pin 12 (4A)</text><text x="46" y="122" fill="#cbd5e1" font-size="10.5">CLK -> Pin 9 (3A)</text><text x="46" y="138" fill="#cbd5e1" font-size="10.5">MOSI -> Pin 5 (2A)</text><text x="46" y="154" fill="#cbd5e1" font-size="10.5">MISO -> Pin 3 (1B)</text>
+          <rect x="206" y="64" width="150" height="100" rx="6" fill="#17223b" stroke="#f59e0b"/><text x="216" y="86" fill="#fcd34d" font-size="12" font-weight="700">U142 74CBTLV3125</text><text x="216" y="106" fill="#cbd5e1" font-size="10.5">SPST 1:1 FET Switch</text><text x="216" y="122" fill="#cbd5e1" font-size="10.5">nOE# Pins 1,4,10,13</text><text x="216" y="138" fill="#cbd5e1" font-size="10.5">LOW = PCH &lt;-> U3</text><text x="216" y="154" fill="#94a3b8" font-size="10">Pin 14 VCC &lt;- J29.1</text>
+          <rect x="380" y="64" width="145" height="100" rx="6" fill="#17223b" stroke="#22c55e"/><text x="390" y="86" fill="#86efac" font-size="12" font-weight="700">U3 W25Q64 &amp; J31</text><text x="390" y="106" fill="#cbd5e1" font-size="10.5">U3 Pin1 CS &lt;- 4B(11)</text><text x="390" y="122" fill="#cbd5e1" font-size="10.5">U3 Pin6 CLK &lt;- 3B(8)</text><text x="390" y="138" fill="#cbd5e1" font-size="10.5">U3 Pin5 DI &lt;- 2B(6)</text><text x="390" y="154" fill="#cbd5e1" font-size="10.5">U3 Pin2 DO &lt;- 1A(2)</text>
+          <line x1="181" y1="114" x2="206" y2="114" stroke="#38bdf8" stroke-width="2"/>
+          <line x1="356" y1="114" x2="380" y2="114" stroke="#38bdf8" stroke-width="2"/>
+          <rect x="36" y="178" width="489" height="76" rx="6" fill="#0d1527" stroke="#283857"/><text x="48" y="198" fill="#e2e8f0" font-size="11.5" font-weight="700">J29 &amp; J31 Key Facts</text><text x="48" y="216" fill="#cbd5e1" font-size="10.5">J29 closed = board 3.3V powers U3 + U142. Open J29 when back-powering U3 via J31.</text><text x="48" y="232" fill="#fca5a5" font-size="10.5">WPCM450 FIU CS3 &amp; J31 are NOT wired together on PCB; use J31 / clip or in-band flashrom.</text>
+
+          <rect x="560" y="20" width="540" height="250" rx="10" fill="#11192e" stroke="#22c55e" stroke-width="2"/>
+          <text x="576" y="46" fill="#86efac" font-size="14" font-weight="700">8 MiB Host W25Q64 &amp; 16 MiB BMC MX25L12805D Maps</text>
+          <text x="576" y="72" fill="#7dd3fc" font-size="11.5" font-weight="700">Host U3 (8 MiB, 0x000000..0x7fffff)</text>
+          <rect x="576" y="80" width="50" height="44" fill="#334155" stroke="#64748b"/><text x="582" y="106" fill="#e2e8f0" font-size="10">IFD 4K</text>
+          <rect x="626" y="80" width="60" height="44" fill="#0369a1" stroke="#38bdf8"/><text x="633" y="106" fill="#fff" font-size="10">GbE 8K</text>
+          <rect x="686" y="80" width="190" height="44" fill="#7c2d12" stroke="#f59e0b"/><text x="698" y="106" fill="#fcd34d" font-size="10.5">SPS ME 2.2.0.49 (FREG2 locked)</text>
+          <rect x="876" y="80" width="208" height="44" fill="#14532d" stroke="#22c55e"/><text x="890" y="106" fill="#86efac" font-size="10.5">FREG1: Coreboot + EDK2 (4 MiB)</text>
+          <text x="576" y="156" fill="#7dd3fc" font-size="11.5" font-weight="700">BMC U63 on FIU CS0 (16 MiB MX25L12805D, 0x000000..0xffffff)</text>
+          <rect x="576" y="166" width="66" height="44" fill="#450a0a" stroke="#ef4444"/><text x="582" y="192" fill="#fca5a5" font-size="10">mtd1 UBoot</text>
+          <rect x="642" y="166" width="76" height="44" fill="#450a0a" stroke="#ef4444"/><text x="652" y="192" fill="#fca5a5" font-size="10">mtd2 /nv</text>
+          <rect x="718" y="166" width="260" height="44" fill="#0369a1" stroke="#38bdf8"/><text x="738" y="192" fill="#fff" font-size="10.5">mtd3 buildroot-bmc (0x180000, 10.5 MiB)</text>
+          <rect x="978" y="166" width="106" height="44" fill="#14532d" stroke="#22c55e"/><text x="986" y="192" fill="#86efac" font-size="10">mtd4 JFFS2 4M</text>
+          <text x="576" y="236" fill="#94a3b8" font-size="10.5">Never touch mtd0/mtd1/mtd2. R1115 carries U63 CLK; R1247/R1162 = BMC UART0 TX/RX.</text>
+
+          <rect x="20" y="290" width="1080" height="250" rx="10" fill="#11192e" stroke="#283857" stroke-width="2"/>
+          <text x="36" y="316" fill="#7dd3fc" font-size="14" font-weight="700">Verified Reserved, Engineering &amp; Configuration Headers (X9SCM-F)</text>
+          <text x="36" y="344" fill="#e2e8f0" font-size="11.5">• JPME1 / JPME2: PCH ME Recovery &amp; Flash Descriptor Security Override (required to unlock FREG0/FREG2 flashing)</text>
+          <text x="36" y="368" fill="#e2e8f0" font-size="11.5">• JTPM (20-pin 2mm): Full LPC bus (LCLK, LFRAME, LRESET#, LAD3..0, SERIRQ, CLKRUN, LPCPD, 3.3V/5V/3VSB)</text>
+          <text x="36" y="392" fill="#e2e8f0" font-size="11.5">• JF1 (16-pin Front Panel): Pins 1-2 PWRBTN, 3-4 Reset, 7 UID, 8 OH/FanFail, 9-12 NIC1/2, 13-14 HDD_ACT# (PCH direct, not BMC GPIO), 15-16 PWR LED</text>
+          <text x="36" y="416" fill="#e2e8f0" font-size="11.5">• T-SGPIO1 / T-SGPIO2: SFF-8485 SGPIO (DATA/LOAD/CLOCK) from C204 SATA I-SATA 0..5 for backplane drive LEDs</text>
+          <text x="36" y="440" fill="#e2e8f0" font-size="11.5">• JPI2C (5-pin PSU PMBus) · JI2C1/JI2C2 (Open: PCI SMBus) · JL1 (NCT6776F Chassis Intrusion) · JWOL (+5VSB PME Wake)</text>
+          <text x="36" y="464" fill="#e2e8f0" font-size="11.5">• JPB (1-2 BMC EN) · JPG1 (1-2 VGA EN) · JPL1/JPL2 (1-2 LAN1/LAN2 EN) · JWD (1-2 WDTO Reset) · JPUSB1 (1-2 Rear USB Wake)</text>
+          <text x="36" y="492" fill="#94a3b8" font-size="11.5">• Host BIOS updates use in-band flashrom (--ifd -i bios); J31 / SOIC-8 clip is for external recovery only.</text>
+        </svg>`
+      };
+      document.getElementById('archSvgHost').innerHTML = svgs[archMode] || svgs.overview;
+      setArchZoom(archZoom);
+    }
+
+    function togglePoll() {
+      pollEnabled = !pollEnabled;
+      document.getElementById('pollBtn').textContent = pollEnabled ? 'Pause Poll' : 'Resume Poll';
+      if (pollEnabled) refreshStatus();
+    }
+
+    initRenderer();
+    resizeFb(640, 360);
+    connectKvm();
+    refreshStatus();
+    setInterval(() => { if (pollEnabled && !document.hidden) refreshStatus(); }, 4000);
+  </script>
+</body>
+</html>

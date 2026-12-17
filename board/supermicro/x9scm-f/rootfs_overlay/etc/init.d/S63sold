@@ -1,0 +1,25 @@
+#!/bin/sh
+set -e
+
+PATH="/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+export PATH
+
+PID_FILE="/var/run/bmc-sold.pid"
+
+case "${1:-start}" in
+  start)
+    if [ -x /usr/local/bin/bmc-sold ]; then
+      printf 'Starting Web SOL WebSocket bridge (TCP :2201 -> :2200)... '
+      start-stop-daemon -S -b -m -p "${PID_FILE}" -x /usr/local/bin/bmc-sold
+      echo "OK"
+    fi
+    ;;
+  stop)
+    start-stop-daemon -K -p "${PID_FILE}" 2>/dev/null || true
+    rm -f "${PID_FILE}"
+    ;;
+  restart)
+    "$0" stop
+    "$0" start
+    ;;
+esac

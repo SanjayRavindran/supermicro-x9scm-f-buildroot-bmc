@@ -1,0 +1,74 @@
+#!/bin/sh
+set -e
+
+# WPCM450 LPC BIOS POST Code (BPC) registers (outside KCS 0x00..0x41 range)
+REG_BPCGEN=0xb8008046
+REG_BPCSTAT=0xb8008048
+REG_BPCD=0xb800804a
+REG_BPCFA1L=0xb800804c
+LOG_FILE="/var/log/postcodes.log"
+
+read8() {
+  devmem "$1" 8 2>/dev/null
+}
+
+write8() {
+  devmem "$1" 8 "$2" >/dev/null
+}
+
+enable_bpc() {
+  # Polling-only Port 0x80 capture: keep BPC IRQ disabled in 0x46 (0x00)
+  # so shared AIC hwirq 9 belongs exclusively to LPC KCS (/dev/ipmi-kcs1).
+  cur_gen=$(read8 "$REG_BPCGEN")
+  write8 "$REG_BPCGEN" "$(printf '0x%02x' $((cur_gen & ~0xd0)))"
+  cur_a1=$(read8 "$REG_BPCFA1L")
+  write8 "$REG_BPCFA1L" "$(printf '0x%02x' $(((cur_a1 & ~0x20) | 0x53)))"
+}
+
+drain_fifo() {
+  count=0
+  while [ "$count" -lt 64 ]; do
+    stat=$(read8 "$REG_BPCSTAT")
+    if [ $((stat & 0x80)) -ne 0 ]; then
+      code=$(read8 "$REG_BPCD")
+      ts=$(date -u +"%H:%M:%S" 2>/dev/null || echo "--:--:--")
+      printf '%s POST=0x%02x\n' "$ts" "$((code))"
+      count=$((count + 1))
+    else
+      break
+    fi
+  done
+}
+
+case "${1:-status}" in
+  enable)
+    enable_bpc
+    echo "LPC Port 0x80 POST snooping enabled"
+    ;;
+  status)
+    printf "BPCGEN=%s BPCSTAT=%s BPCFA1L=%s\n" \
+      "$(read8 "$REG_BPCGEN")" "$(read8 "$REG_BPCSTAT")" "$(read8 "$REG_BPCFA1L")"
+    [ -f "$LOG_FILE" ] && echo "Last POST code: $(tail -n 1 "$LOG_FILE")" || true
+    ;;
+  read)
+    drain_fifo
+    ;;
+  watch)
+    enable_bpc
+    echo "Watching LPC Port 0x80 POST codes (Ctrl-C to stop)..."
+    while true; do
+      out=$(drain_fifo)
+      if [ -n "$out" ]; then
+        printf '%s\n' "$out" | tee -a "$LOG_FILE"
+      fi
+      sleep 1
+    done
+    ;;
+  log)
+    [ -f "$LOG_FILE" ] && cat "$LOG_FILE" || echo "(no POST codes logged)"
+    ;;
+  *)
+    echo "Usage: $0 {enable|status|read|watch|log}" >&2
+    exit 2
+    ;;
+esac

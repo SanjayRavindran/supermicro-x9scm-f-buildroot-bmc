@@ -1,0 +1,768 @@
+#!/bin/sh
+
+PATH="/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+export PATH
+
+DATA_CONF_DIR="/var/lib/new-bmc/config"
+RUNTIME_CONF_DIR="/etc/new-bmc"
+
+urldecode() {
+  printf '%b' "$(printf '%s' "$1" | sed 's/+/ /g; s/%\([0-9A-Fa-f][0-9A-Fa-f]\)/\\x\1/g')"
+}
+
+POST_BODY=""
+if [ "${REQUEST_METHOD:-GET}" = "POST" ]; then
+  case "${CONTENT_TYPE:-}" in
+    application/x-www-form-urlencoded*)
+      clen="${CONTENT_LENGTH:-0}"
+      case "$clen" in
+        ''|*[!0-9]*) clen=0 ;;
+      esac
+      if [ "$clen" -gt 0 ] && [ "$clen" -le 8192 ]; then
+        POST_BODY=$(head -c "$clen" 2>/dev/null || true)
+      fi
+      ;;
+  esac
+fi
+
+qs_param() {
+  key="$1"
+  raw=$(printf '%s\n%s' "${QUERY_STRING:-}" "${POST_BODY:-}" | tr '&' '\n' | awk -F= -v k="$key" '$1==k {print substr($0, length(k)+2); exit}')
+  urldecode "$raw"
+}
+
+require_post() {
+  if [ "${REQUEST_METHOD:-GET}" != "POST" ]; then
+    printf 'Status: 405 Method Not Allowed\r\nContent-Type: application/json\r\n\r\n{"ok":false,"error":"POST required"}\n'
+    exit 0
+  fi
+}
+
+json_reply() {
+  ok="$1"
+  cmd="$2"
+  out="$3"
+  J_CMD="$cmd" J_OUT="$out" awk -v ok="$ok" 'BEGIN {
+    c = ENVIRON["J_CMD"]; o = ENVIRON["J_OUT"];
+    gsub(/\r/, "", c); gsub(/\\/, "\\\\", c); gsub(/"/, "\\\"", c); gsub(/\n/, "\\\\n", c);
+    gsub(/\r/, "", o); gsub(/\\/, "\\\\", o); gsub(/"/, "\\\"", o); gsub(/\n/, "\\\\n", o);
+    printf "Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n{\"ok\":%s,\"cmd\":\"%s\",\"output\":\"%s\"}\n", ok, c, o;
+  }'
+}
+
+read_json_post() {
+  dest="$1"
+  maxlen="${2:-65536}"
+  clen="${CONTENT_LENGTH:-0}"
+  case "$clen" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  [ "$clen" -gt 1 ] && [ "$clen" -le "$maxlen" ] || return 1
+  head -c "$clen" > "${dest}.tmp" 2>/dev/null || { rm -f "${dest}.tmp"; return 1; }
+  first=$(dd if="${dest}.tmp" bs=1 count=1 2>/dev/null || true)
+  [ "$first" = "{" ] || { rm -f "${dest}.tmp"; return 1; }
+  mv -f "${dest}.tmp" "$dest"
+  return 0
+}
+
+json_file_or_null() {
+  p="$1"
+  if [ -r "$p" ]; then
+    txt=$(tr -d '\r\n' < "$p" 2>/dev/null || echo "null")
+    case "$txt" in
+      \{*\}) printf '%s' "$txt"; return 0 ;;
+    esac
+  fi
+  printf 'null'
+}
+
+host_is_fresh() {
+  [ -r /tmp/host_telemetry.json ] || return 1
+  now_s=$(date +%s 2>/dev/null || echo 0)
+  ft_s=$(date -r /tmp/host_telemetry.json +%s 2>/dev/null || echo 0)
+  [ $((now_s - ft_s)) -le 15 ] 2>/dev/null
+}
+
+action=$(qs_param action)
+[ -n "$action" ] || action="status"
+
+case "$action" in
+  host_report)
+    require_post
+    if ! read_json_post /tmp/host_telemetry.json 65536; then
+      printf 'Status: 400 Bad Request\r\nContent-Type: application/json\r\n\r\n{"ok":false,"error":"invalid telemetry JSON"}\n'
+      exit 0
+    fi
+    sync_j=$(json_file_or_null "$DATA_CONF_DIR/bios-sync-pending.json")
+    [ "$sync_j" != "null" ] || sync_j=$(json_file_or_null "/tmp/bios-sync-pending.json")
+    bk_j=$(json_file_or_null "/tmp/host_bios_bk.req")
+    fl_j=$(json_file_or_null "/tmp/host_bios_flash.req")
+    printf 'Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n{"ok":true,"jobs":{"bios_sync":%s,"bios_backup":%s,"bios_flash":%s}}\n' \
+      "$sync_j" "$bk_j" "$fl_j"
+    exit 0
+    ;;
+  bios_sync_ack)
+    require_post
+    read_json_post /tmp/bios_sync_ack.json 16384 || true
+    rm -f "$DATA_CONF_DIR/bios-sync-pending.json" /tmp/bios-sync-pending.json
+    command -v bmc-sel >/dev/null 2>&1 && bmc-sel add INFO "BIOS Sync" "Coreboot CFR settings synced via host agent" >/dev/null 2>&1 || true
+    printf 'Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n{"ok":true}\n'
+    exit 0
+    ;;
+  bios_config)
+    cmd=$(qs_param cmd)
+    if [ "${cmd:-get}" = "get" ] && [ "${REQUEST_METHOD:-GET}" = "GET" ]; then
+      des=$(json_file_or_null "$DATA_CONF_DIR/bios-desired.json")
+      [ "$des" != "null" ] || des=$(json_file_or_null "/tmp/bios-desired.json")
+      pend="false"
+      [ -r "$DATA_CONF_DIR/bios-sync-pending.json" ] || [ -r /tmp/bios-sync-pending.json ] && pend="true"
+      ack=$(json_file_or_null /tmp/bios_sync_ack.json)
+      printf 'Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n{"ok":true,"desired":%s,"pending":%s,"ack":%s}\n' \
+        "$des" "$pend" "$ack"
+      exit 0
+    fi
+    require_post
+    ht=$(qs_param hyper_threading); sata=$(qs_param sata_mode); nmi=$(qs_param nmi)
+    pwr=$(qs_param power_on_after_fail); rp1=$(qs_param pch_pcie_enable_rp1); rp5=$(qs_param pch_pcie_enable_rp5)
+    spl=$(qs_param BootSplashEnable); tmo=$(qs_param Timeout)
+    case "$ht:$nmi:$rp1:$rp5:$spl" in
+      [01]:[01]:[01]:[01]:[01]) ;;
+      *) json_reply false "set" "Invalid boolean option value"; exit 0 ;;
+    esac
+    case "$sata:$pwr" in
+      [012]:[012]) ;;
+      *) json_reply false "set" "Invalid enum option value"; exit 0 ;;
+    esac
+    case "$tmo" in
+      ''|*[!0-9]*) json_reply false "set" "Invalid Timeout value"; exit 0 ;;
+    esac
+    [ "$tmo" -ge 0 ] && [ "$tmo" -le 65535 ] || { json_reply false "set" "Timeout out of range"; exit 0; }
+
+    conf_dir="$DATA_CONF_DIR"
+    grep -q " /var/lib/new-bmc " /proc/mounts || conf_dir="/tmp"
+    mkdir -p "$conf_dir"
+    rev_file="$conf_dir/bios-rev"
+    rev=0
+    [ -r "$rev_file" ] && read -r rev < "$rev_file" 2>/dev/null || rev=0
+    rev=$((rev + 1))
+    printf '%s\n' "$rev" > "$rev_file"
+
+    payload=$(printf '{"rev":%s,"settings":{"hyper_threading":%s,"sata_mode":%s,"nmi":%s,"power_on_after_fail":%s,"pch_pcie_enable_rp1":%s,"pch_pcie_enable_rp5":%s,"BootSplashEnable":%s,"Timeout":%s}}' \
+      "$rev" "$ht" "$sata" "$nmi" "$pwr" "$rp1" "$rp5" "$spl" "$tmo")
+    printf '%s\n' "$payload" > "$conf_dir/bios-desired.json"
+    printf '%s\n' "$payload" > "$conf_dir/bios-sync-pending.json"
+    sync
+
+    if host_is_fresh; then
+      json_reply true "set" "Queued Coreboot BIOS sync rev=$rev (host agent will apply within 2s)"
+    else
+      json_reply true "set" "Saved desired Coreboot config rev=$rev (will sync automatically when host powers ON)"
+    fi
+    exit 0
+    ;;
+  host_bios_backup_upload)
+    require_post
+    jid=$(qs_param id)
+    sha_in=$(qs_param sha)
+    clen="${CONTENT_LENGTH:-0}"
+    if [ "$clen" -ne 8388608 ] 2>/dev/null; then
+      printf '{"ok":false,"state":"error","id":"%s","error":"bad backup length %s"}\n' "$jid" "$clen" > /tmp/host_bios_bk.state
+      rm -f /tmp/host_bios_bk.req
+      printf 'Status: 400 Bad Request\r\nContent-Type: application/json\r\n\r\n{"ok":false}\n'
+      exit 0
+    fi
+    rm -f /tmp/host_bios_backup.bin
+    head -c "$clen" > /tmp/host_bios_backup.bin.tmp 2>/dev/null || true
+    sz=$(wc -c < /tmp/host_bios_backup.bin.tmp 2>/dev/null || echo 0)
+    if [ "$sz" -ne 8388608 ] 2>/dev/null; then
+      rm -f /tmp/host_bios_backup.bin.tmp /tmp/host_bios_bk.req
+      printf '{"ok":false,"state":"error","id":"%s","error":"short upload %s"}\n' "$jid" "$sz" > /tmp/host_bios_bk.state
+      printf 'Status: 400 Bad Request\r\nContent-Type: application/json\r\n\r\n{"ok":false}\n'
+      exit 0
+    fi
+    sha=$(sha256sum /tmp/host_bios_backup.bin.tmp | awk '{print $1}')
+    mv -f /tmp/host_bios_backup.bin.tmp /tmp/host_bios_backup.bin
+    rm -f /tmp/host_bios_bk.req
+    printf '{"ok":true,"state":"ready","id":"%s","sha256":"%s","size":8388608}\n' "$jid" "$sha" > /tmp/host_bios_bk.state
+    printf 'Content-Type: application/json\r\n\r\n{"ok":true,"sha256":"%s"}\n' "$sha"
+    exit 0
+    ;;
+  host_bios_backup_ack)
+    require_post
+    read_json_post /tmp/host_bios_bk.state 8192 || true
+    rm -f /tmp/host_bios_bk.req
+    printf 'Content-Type: application/json\r\n\r\n{"ok":true}\n'
+    exit 0
+    ;;
+  host_bios_staged)
+    if [ ! -r /tmp/host_bios_staged.bin ]; then
+      printf 'Status: 404 Not Found\r\nContent-Type: application/json\r\n\r\n{"ok":false,"error":"no staged BIOS"}\n'
+      exit 0
+    fi
+    sz=$(wc -c < /tmp/host_bios_staged.bin)
+    printf 'Content-Type: application/octet-stream\r\nContent-Length: %s\r\nCache-Control: no-store\r\n\r\n' "$sz"
+    cat /tmp/host_bios_staged.bin
+    exit 0
+    ;;
+  host_bios_flash_ack)
+    require_post
+    read_json_post /tmp/host_bios_flash.state 16384 || true
+    rm -f /tmp/host_bios_flash.req /tmp/host_bios_staged.bin
+    command -v bmc-sel >/dev/null 2>&1 && bmc-sel add INFO "Host BIOS" "In-band BIOS flash job finished" >/dev/null 2>&1 || true
+    printf 'Content-Type: application/json\r\n\r\n{"ok":true}\n'
+    exit 0
+    ;;
+  bios_job)
+    bk=$(json_file_or_null /tmp/host_bios_bk.state)
+    fl=$(json_file_or_null /tmp/host_bios_flash.state)
+    printf 'Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n{"ok":true,"backup":%s,"flash":%s}\n' "$bk" "$fl"
+    exit 0
+    ;;
+  fw_progress)
+    st=$(json_file_or_null /tmp/bmc_fw_flash.state)
+    log=""
+    [ -r /tmp/bmc_fw_flash.log ] && log=$(tr '\r' '\n' < /tmp/bmc_fw_flash.log | tail -n 12 || true)
+    J_LOG="$log" awk -v st="$st" 'BEGIN {
+      l = ENVIRON["J_LOG"]; gsub(/\\/, "\\\\", l); gsub(/"/, "\\\"", l); gsub(/\n/, "\\\\n", l);
+      printf "Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n{\"ok\":true,\"flash\":%s,\"log\":\"%s\"}\n", st, l;
+    }'
+    exit 0
+    ;;
+  bmc_reboot)
+    require_post
+    cur=$(bmc-power status 2>/dev/null || echo "unknown")
+    if [ "$cur" = "on" ]; then
+      printf 'Status: 409 Conflict\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n\r\n{"ok":false,"error":"Refused BMC reboot while host power is ON. Power off host first."}\n'
+      exit 0
+    fi
+    if [ -r /tmp/bmc_fw_flash.state ] && grep -q '"state":"running"' /tmp/bmc_fw_flash.state 2>/dev/null; then
+      printf 'Status: 409 Conflict\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n\r\n{"ok":false,"error":"BMC SPI flash currently in progress."}\n'
+      exit 0
+    fi
+    printf 'Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n{"ok":true,"cmd":"bmc_reboot","output":"BMC rebooting cleanly from SPI in 1s..."}\n'
+    (sleep 1; sync; reboot) </dev/null >/dev/null 2>&1 &
+    exit 0
+    ;;
+  power)
+    require_post
+    cmd=$(qs_param cmd)
+    arg=$(qs_param arg)
+    case "$cmd" in
+      on|soft-off|off|force-off|cycle|reset|nmi|uid-on|uid-off|uid-blink)
+        out=$(bmc-power "$cmd" 2>&1)
+        rc=$?
+        cur=$(bmc-power status 2>/dev/null || echo "unknown")
+        J_CMD="$cmd" J_PWR="$cur" J_OUT="$out" awk -v ok="$( [ "$rc" -eq 0 ] && echo true || echo false )" 'BEGIN {
+          o = ENVIRON["J_OUT"]; gsub(/\r/, "", o); gsub(/\\/, "\\\\", o); gsub(/"/, "\\\"", o); gsub(/\n/, "\\\\n", o);
+          printf "Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n{\"ok\":%s,\"cmd\":\"%s\",\"power\":\"%s\",\"output\":\"%s\"}\n", ok, ENVIRON["J_CMD"], ENVIRON["J_PWR"], o;
+        }'
+        ;;
+      policy)
+        case "$arg" in
+          always-off|always-on|restore)
+            if grep -q " /var/lib/new-bmc " /proc/mounts; then
+              mkdir -p "$DATA_CONF_DIR"
+              printf '%s\n' "$arg" > "$DATA_CONF_DIR/power-policy"
+            fi
+            mkdir -p "$RUNTIME_CONF_DIR"
+            printf '%s\n' "$arg" > "$RUNTIME_CONF_DIR/power-policy"
+            sync
+            json_reply true "policy" "Power policy set to $arg"
+            ;;
+          *)
+            printf 'Status: 400 Bad Request\r\nContent-Type: application/json\r\n\r\n{"ok":false,"error":"invalid policy"}\n'
+            ;;
+        esac
+        ;;
+      *)
+        printf 'Status: 400 Bad Request\r\nContent-Type: application/json\r\n\r\n{"ok":false,"error":"invalid cmd"}\n'
+        ;;
+    esac
+    exit 0
+    ;;
+  iso)
+    require_post
+    cmd=$(qs_param cmd)
+    arg=$(qs_param arg)
+    case "$cmd" in
+      eject) out=$(bmc-iso eject 2>&1); rc=$? ;;
+      list)  out=$(bmc-iso list 2>&1); rc=$? ;;
+      mount)
+        out=$(bmc-iso mount "$arg" 2>&1); rc=$?
+        ;;
+      mount-url) out=$(bmc-iso mount-url "$arg" 2>&1); rc=$? ;;
+      share_set)
+        stype=$(qs_param type)
+        target=$(qs_param target)
+        suser=$(qs_param user)
+        spass=$(qs_param pass)
+        sopts=$(qs_param opts)
+        out=$(bmc-iso share-set "$stype" "$target" "$suser" "$spass" "$sopts" 2>&1); rc=$?
+        ;;
+      share_unmount)
+        out=$(bmc-iso share-unmount 2>&1); rc=$?
+        ;;
+      *)
+        printf 'Status: 400 Bad Request\r\nContent-Type: application/json\r\n\r\n{"ok":false,"error":"invalid iso cmd"}\n'
+        exit 0
+        ;;
+    esac
+    json_reply "$([ "$rc" -eq 0 ] && echo true || echo false)" "$cmd" "$out"
+    exit 0
+    ;;
+  hid)
+    require_post
+    cmd=$(qs_param cmd)
+    case "$cmd" in
+      cad)   out=$(bmc-hid cad 2>&1); rc=$? ;;
+      enter) out=$(bmc-hid key 40 0 2>&1); rc=$? ;;
+      del)   out=$(bmc-hid key 76 0 2>&1); rc=$? ;;
+      f2)    out=$(bmc-hid key 59 0 2>&1); rc=$? ;;
+      f11)   out=$(bmc-hid key 68 0 2>&1); rc=$? ;;
+      f12)   out=$(bmc-hid key 69 0 2>&1); rc=$? ;;
+      esc)   out=$(bmc-hid key 41 0 2>&1); rc=$? ;;
+      *)
+        printf 'Status: 400 Bad Request\r\nContent-Type: application/json\r\n\r\n{"ok":false,"error":"invalid hid cmd"}\n'
+        exit 0
+        ;;
+    esac
+    json_reply "$([ "$rc" -eq 0 ] && echo true || echo false)" "$cmd" "$out"
+    exit 0
+    ;;
+  fan)
+    require_post
+    cmd=$(qs_param cmd)
+    arg=$(qs_param arg)
+    case "$cmd" in
+      mode)
+        out=$(bmc-fan mode "$arg" 2>&1); rc=$?
+        ;;
+      set)
+        idx=${arg%%:*}
+        val=${arg#*:}
+        case "$idx:$val" in
+          [1-3]:[0-9]|[1-3]:[0-9][0-9]|[1-3]:1[0-9][0-9]|[1-3]:2[0-4][0-9]|[1-3]:25[0-5])
+            out=$(bmc-fan set "$idx" "$val" 2>&1); rc=$?
+            ;;
+          *)
+            printf 'Status: 400 Bad Request\r\nContent-Type: application/json\r\n\r\n{"ok":false,"error":"invalid fan pwm arg"}\n'
+            exit 0
+            ;;
+        esac
+        ;;
+      *)
+        printf 'Status: 400 Bad Request\r\nContent-Type: application/json\r\n\r\n{"ok":false,"error":"invalid fan cmd"}\n'
+        exit 0
+        ;;
+    esac
+    json_reply "$([ "$rc" -eq 0 ] && echo true || echo false)" "$cmd" "$out"
+    exit 0
+    ;;
+  wdt)
+    require_post
+    cmd=$(qs_param cmd)
+    case "$cmd" in
+      start|stop|test)
+        out=$(bmc-wdt "$cmd" 2>&1); rc=$?
+        json_reply "$([ "$rc" -eq 0 ] && echo true || echo false)" "$cmd" "$out"
+        ;;
+      *)
+        printf 'Status: 400 Bad Request\r\nContent-Type: application/json\r\n\r\n{"ok":false,"error":"invalid wdt cmd"}\n'
+        ;;
+    esac
+    exit 0
+    ;;
+  sel)
+    require_post
+    cmd=$(qs_param cmd)
+    case "$cmd" in
+      clear)
+        out=$(bmc-sel clear 2>&1); rc=$?
+        json_reply "$([ "$rc" -eq 0 ] && echo true || echo false)" "$cmd" "$out"
+        ;;
+      *)
+        printf 'Status: 400 Bad Request\r\nContent-Type: application/json\r\n\r\n{"ok":false,"error":"invalid sel cmd"}\n'
+        ;;
+    esac
+    exit 0
+    ;;
+  bios)
+    require_post
+    cmd=$(qs_param cmd)
+    case "$cmd" in
+      id)
+        cur=$(bmc-power status 2>/dev/null || echo "unknown")
+        if [ "$cur" = "on" ]; then
+          if host_is_fresh; then
+            json_reply true "$cmd" "Host is ON: using in-band flashrom path via host agent (W25Q64 8 MiB). FIU CS3 probe skipped while host active."
+          else
+            json_reply false "$cmd" "Host is ON (FIU CS3 probe requires Host OFF; in-band agent offline)"
+          fi
+        else
+          out=$(bmc-bios-flash id 2>&1); rc=$?
+          json_reply "$([ "$rc" -eq 0 ] && echo true || echo false)" "$cmd" "$out"
+        fi
+        ;;
+      *)
+        printf 'Status: 400 Bad Request\r\nContent-Type: application/json\r\n\r\n{"ok":false,"error":"invalid bios cmd"}\n'
+        ;;
+    esac
+    exit 0
+    ;;
+  bmc_cfg)
+    cmd=$(qs_param cmd)
+    if [ "${REQUEST_METHOD:-GET}" = "GET" ] || [ "${cmd:-get}" = "get" ]; then
+      net_st=$(bmc-net status 2>&1 || true)
+      intru_st=$(bmc-intrusion status 2>&1 || echo "unknown")
+      fru_st=$(bmc-fru read 2>&1 || echo "No custom /nv/fru.bin; built-in Supermicro X9SCM-F FRU active")
+      cfg_st=$(bmc-config status 2>&1 || true)
+      C_net="$net_st" C_intru="$intru_st" C_fru="$fru_st" C_cfg="$cfg_st" \
+      awk 'function esc(s){gsub(/\r/,"",s);gsub(/\\/,"\\\\",s);gsub(/"/,"\\\"",s);gsub(/\n/,"\\\\n",s);return s}
+      BEGIN {
+        printf "Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n";
+        printf "{\"ok\":true,\"net\":\"%s\",\"intrusion\":\"%s\",\"fru\":\"%s\",\"config\":\"%s\"}\n",
+          esc(ENVIRON["C_net"]), esc(ENVIRON["C_intru"]), esc(ENVIRON["C_fru"]), esc(ENVIRON["C_cfg"]);
+      }'
+      exit 0
+    fi
+    require_post
+    arg=$(qs_param arg)
+    case "$cmd" in
+      net_mode)
+        out=$(bmc-net mode "$arg" 2>&1); rc=$?
+        json_reply "$([ "$rc" -eq 0 ] && echo true || echo false)" "$cmd" "$out"
+        ;;
+      net_vlan)
+        out=$(bmc-net vlan "$arg" 2>&1); rc=$?
+        json_reply "$([ "$rc" -eq 0 ] && echo true || echo false)" "$cmd" "$out"
+        ;;
+      intrusion_rearm)
+        out=$(bmc-intrusion rearm 2>&1); rc=$?
+        json_reply "$([ "$rc" -eq 0 ] && echo true || echo false)" "$cmd" "$out"
+        ;;
+      config_save)
+        out=$(bmc-config save 2>&1); rc=$?
+        json_reply "$([ "$rc" -eq 0 ] && echo true || echo false)" "$cmd" "$out"
+        ;;
+      *)
+        printf 'Status: 400 Bad Request\r\nContent-Type: application/json\r\n\r\n{"ok":false,"error":"invalid bmc_cfg cmd"}\n'
+        ;;
+    esac
+    exit 0
+    ;;
+  bmc_hw)
+    pdid=$(devmem 0xb0000000 32 2>/dev/null || echo "0x0")
+    spswc=$(devmem 0xb0000038 32 2>/dev/null || echo "0x0")
+    vcd_mode=$(devmem 0xb0018014 32 2>/dev/null || echo "0x0")
+    vcd_stat=$(devmem 0xb001801c 32 2>/dev/null || echo "0x0")
+    gfxi_disp=$(devmem 0xb8000300 32 2>/dev/null || echo "0x0")
+    bpc80=$(devmem 0xb800804c 8 2>/dev/null || echo "0x00")
+
+    g0_dir=$(devmem 0xb8003014 32 2>/dev/null || echo "0x0"); g0_out=$(devmem 0xb800301c 32 2>/dev/null || echo "0x0"); g0_in=$(devmem 0xb8003020 32 2>/dev/null || echo "0x0")
+    g1_dir=$(devmem 0xb8003024 32 2>/dev/null || echo "0x0"); g1_out=$(devmem 0xb8003034 32 2>/dev/null || echo "0x0"); g1_in=$(devmem 0xb8003038 32 2>/dev/null || echo "0x0")
+    g2_dir=$(devmem 0xb800303c 32 2>/dev/null || echo "0x0"); g2_out=$(devmem 0xb8003048 32 2>/dev/null || echo "0x0"); g2_in=$(devmem 0xb800304c 32 2>/dev/null || echo "0x0")
+    g3_dir=$(devmem 0xb8003050 32 2>/dev/null || echo "0x0"); g3_out=$(devmem 0xb800305c 32 2>/dev/null || echo "0x0"); g3_in=$(devmem 0xb8003060 32 2>/dev/null || echo "0x0")
+    g4_dir=$(devmem 0xb8003064 32 2>/dev/null || echo "0x0"); g4_out=$(devmem 0xb8003070 32 2>/dev/null || echo "0x0"); g4_in=$(devmem 0xb8003074 32 2>/dev/null || echo "0x0")
+    g5_dir=$(devmem 0xb8003078 32 2>/dev/null || echo "0x0"); g5_out=$(devmem 0xb8003084 32 2>/dev/null || echo "0x0"); g5_in=$(devmem 0xb8003088 32 2>/dev/null || echo "0x0")
+
+    krel=$(uname -r -m 2>/dev/null || echo "-")
+    read -r up_s _ < /proc/uptime 2>/dev/null || up_s="0"
+    read -r l1 l2 l3 _ < /proc/loadavg 2>/dev/null || true
+    mem_kv=$(awk '/^(MemTotal|MemFree|MemAvailable|CmaTotal|CmaFree):/{gsub(/ kB/,"",$2); printf "%s%s ",$1,$2}' /proc/meminfo 2>/dev/null)
+    mtd_s=$(awk 'NR>1{sub(/:$/,"",$1); gsub(/"/,"",$4); printf "%s(%s) ",$1,$4}' /proc/mtd 2>/dev/null)
+    df_s=$(df -h /var/lib/new-bmc /tmp 2>/dev/null | awk 'NR>1{printf "%s:%s/%s(%s) ",$6,$3,$2,$5}')
+    tty_s=$(cat /proc/tty/driver/serial 2>/dev/null || true)
+
+    udc_st=$(cat /sys/class/udc/*/state 2>/dev/null | head -n1)
+    udc_spd=$(cat /sys/class/udc/*/current_speed 2>/dev/null | head -n1)
+    adc_scale=$(cat /sys/bus/iio/devices/iio:device0/in_voltage_scale 2>/dev/null || echo "2.0")
+    adc_vals=""
+    for ch in 0 1 2 3 4 5 6 7; do
+      av=$(cat "/sys/bus/iio/devices/iio:device0/in_voltage${ch}_raw" 2>/dev/null || echo "")
+      [ -n "$av" ] && adc_vals="${adc_vals}ch${ch}:${av} "
+    done
+
+    nct_st="standby"
+    [ -e /sys/bus/i2c/drivers/nct6775-i2c/2-002d ] || [ -e /sys/bus/i2c/drivers/nct6775-i2c/2-002c ] && nct_st="bound (i2c-2 @ 0x2d)"
+
+    eth_rxp=$(cat /sys/class/net/eth0/statistics/rx_packets 2>/dev/null || echo 0)
+    eth_txp=$(cat /sys/class/net/eth0/statistics/tx_packets 2>/dev/null || echo 0)
+    eth_rxe=$(cat /sys/class/net/eth0/statistics/rx_errors 2>/dev/null || echo 0)
+    eth_txe=$(cat /sys/class/net/eth0/statistics/tx_errors 2>/dev/null || echo 0)
+    eth_spd=$(cat /sys/class/net/eth0/speed 2>/dev/null || echo "")
+    eth_dup=$(cat /sys/class/net/eth0/duplex 2>/dev/null || echo "")
+    eth_op=$(cat /sys/class/net/eth0/operstate 2>/dev/null || echo "unknown")
+
+    svc_ser2net=$(pidof ser2net >/dev/null 2>&1 && echo "running (:2200)" || echo "stopped")
+    svc_sold=$(pidof bmc-sold >/dev/null 2>&1 && echo "running (:2201 WS)" || echo "stopped")
+    svc_kvmd=$(pidof bmc-kvmd >/dev/null 2>&1 && echo "running (:5901 WS/RFB)" || echo "stopped")
+    svc_ipmid=$(pidof bmc-ipmid >/dev/null 2>&1 && echo "running (:623 UDP + KCS)" || echo "stopped")
+    svc_nbd=$(pidof bmc-http-nbd >/dev/null 2>&1 && echo "active (/dev/nbd0)" || echo "idle")
+
+    H_pdid="$pdid" H_spswc="$spswc" H_vcdm="$vcd_mode" H_vcds="$vcd_stat" H_gfxi="$gfxi_disp" H_bpc="$bpc80" \
+    H_g0d="$g0_dir" H_g0o="$g0_out" H_g0i="$g0_in" H_g1d="$g1_dir" H_g1o="$g1_out" H_g1i="$g1_in" \
+    H_g2d="$g2_dir" H_g2o="$g2_out" H_g2i="$g2_in" H_g3d="$g3_dir" H_g3o="$g3_out" H_g3i="$g3_in" \
+    H_g4d="$g4_dir" H_g4o="$g4_out" H_g4i="$g4_in" H_g5d="$g5_dir" H_g5o="$g5_out" H_g5i="$g5_in" \
+    H_krel="$krel" H_up="${up_s%.*}s" H_load="$l1 $l2 $l3" H_mem="$mem_kv" H_mtd="$mtd_s" H_df="$df_s" \
+    H_tty="$tty_s" H_udc="${udc_st:-idle} (${udc_spd:-?})" H_adcs="$adc_scale" H_adcv="$adc_vals" H_nct="$nct_st" \
+    H_eth="$eth_op ${eth_spd}M ${eth_dup} rx_pkt=${eth_rxp} tx_pkt=${eth_txp} err=${eth_rxe}/${eth_txe}" \
+    H_ser="$svc_ser2net" H_sold="$svc_sold" H_kvmd="$svc_kvmd" H_ipmid="$svc_ipmid" H_nbd="$svc_nbd" \
+    H_kcs=$([ -c /dev/ipmi-kcs1 ] && echo "ready (/dev/ipmi-kcs1)" || echo "missing") \
+    H_vcd=$([ -c /dev/vcd0 ] && echo "ready (/dev/vcd0)" || echo "missing") \
+    H_hid="kbd:$([ -c /dev/hidg0 ] && echo ok || echo no) mse:$([ -c /dev/hidg1 ] && echo ok || echo no)" \
+    awk 'function esc(s){gsub(/\r/,"",s);gsub(/\\/,"\\\\",s);gsub(/"/,"\\\"",s);gsub(/\n/,"\\\\n",s);return s}
+    BEGIN {
+      printf "Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n";
+      printf "{\"ok\":true,\"soc\":{\"pdid\":\"%s\",\"spswc\":\"%s\",\"kernel\":\"%s\",\"uptime\":\"%s\",\"load\":\"%s\",\"mem\":\"%s\",\"mtd\":\"%s\",\"fs\":\"%s\"},\"gpio\":{\"banks\":[{\"bank\":0,\"dir\":\"%s\",\"out\":\"%s\",\"in\":\"%s\"},{\"bank\":1,\"dir\":\"%s\",\"out\":\"%s\",\"in\":\"%s\"},{\"bank\":2,\"dir\":\"%s\",\"out\":\"%s\",\"in\":\"%s\"},{\"bank\":3,\"dir\":\"%s\",\"out\":\"%s\",\"in\":\"%s\"},{\"bank\":4,\"dir\":\"%s\",\"out\":\"%s\",\"in\":\"%s\"},{\"bank\":5,\"dir\":\"%s\",\"out\":\"%s\",\"in\":\"%s\"}]},\"peripherals\":{\"vcd\":\"%s\",\"vcd_mode\":\"%s\",\"vcd_stat\":\"%s\",\"gfxi_dispst\":\"%s\",\"bpc_port80\":\"%s\",\"nct6776\":\"%s\",\"udc\":\"%s\",\"hid\":\"%s\",\"nbd\":\"%s\",\"kcs\":\"%s\",\"eth0\":\"%s\",\"adc_scale\":\"%s\",\"adc\":\"%s\",\"serial\":\"%s\"},\"services\":{\"ser2net\":\"%s\",\"bmc_sold\":\"%s\",\"bmc_kvmd\":\"%s\",\"bmc_ipmid\":\"%s\"}}\n",
+        esc(ENVIRON["H_pdid"]), esc(ENVIRON["H_spswc"]), esc(ENVIRON["H_krel"]), esc(ENVIRON["H_up"]), esc(ENVIRON["H_load"]),
+        esc(ENVIRON["H_mem"]), esc(ENVIRON["H_mtd"]), esc(ENVIRON["H_df"]),
+        esc(ENVIRON["H_g0d"]), esc(ENVIRON["H_g0o"]), esc(ENVIRON["H_g0i"]),
+        esc(ENVIRON["H_g1d"]), esc(ENVIRON["H_g1o"]), esc(ENVIRON["H_g1i"]),
+        esc(ENVIRON["H_g2d"]), esc(ENVIRON["H_g2o"]), esc(ENVIRON["H_g2i"]),
+        esc(ENVIRON["H_g3d"]), esc(ENVIRON["H_g3o"]), esc(ENVIRON["H_g3i"]),
+        esc(ENVIRON["H_g4d"]), esc(ENVIRON["H_g4o"]), esc(ENVIRON["H_g4i"]),
+        esc(ENVIRON["H_g5d"]), esc(ENVIRON["H_g5o"]), esc(ENVIRON["H_g5i"]),
+        esc(ENVIRON["H_vcd"]), esc(ENVIRON["H_vcdm"]), esc(ENVIRON["H_vcds"]), esc(ENVIRON["H_gfxi"]), esc(ENVIRON["H_bpc"]),
+        esc(ENVIRON["H_nct"]), esc(ENVIRON["H_udc"]), esc(ENVIRON["H_hid"]), esc(ENVIRON["H_nbd"]), esc(ENVIRON["H_kcs"]),
+        esc(ENVIRON["H_eth"]), esc(ENVIRON["H_adcs"]), esc(ENVIRON["H_adcv"]), esc(ENVIRON["H_tty"]),
+        esc(ENVIRON["H_ser"]), esc(ENVIRON["H_sold"]), esc(ENVIRON["H_kvmd"]), esc(ENVIRON["H_ipmid"]);
+    }'
+    exit 0
+    ;;
+esac
+
+# Fast GET ?action=status
+g0=$(devmem 0xb8003020 32 2>/dev/null || echo "0")
+g4=$(devmem 0xb8003074 32 2>/dev/null || echo "1")
+g5=$(devmem 0xb8003088 32 2>/dev/null || echo "0")
+pg=$(((g0 >> 11) & 1))
+ri=$(((g0 >> 13) & 1))
+hi=$(((g5 >> 1) & 1))
+[ "$pg" = "1" ] && power="on" || power="off"
+[ $((g4 & 1)) -eq 0 ] && bios_mux="bmc" || bios_mux="host"
+
+policy="always-off"
+for pf in "$DATA_CONF_DIR/power-policy" "$RUNTIME_CONF_DIR/power-policy"; do
+  [ -r "$pf" ] && { read -r policy < "$pf" || true; break; }
+done
+
+read -r uid_val < /sys/class/leds/uid/brightness 2>/dev/null || uid_val="0"
+read -r ovh_val < /sys/class/leds/overheat/brightness 2>/dev/null || ovh_val="0"
+power_v="power: ${power}
+power-chassis-good (gpio0.11): ${pg}
+host-reset-in (gpio0.13): ${ri}
+hwm-i2c-ready (gpio5.1): ${hi} (board uses power-chassis-good)
+uid-led (gpio1.7): ${uid_val}
+overheat-led (gpio5.3): ${ovh_val}
+power-policy: ${policy}"
+
+read -r l1 l2 l3 _ < /proc/loadavg 2>/dev/null || true
+load_str="$l1 $l2 $l3"
+read -r up_s _ < /proc/uptime 2>/dev/null || up_s="0"
+uptime_str="up ${up_s%.*}s, load average: ${load_str}"
+mem_str=$(awk '/MemTotal:/{t=$2}/MemAvailable:/{a=$2}END{if(t>0)printf "%d/%d MiB",(t-a)/1024,t/1024}' /proc/meminfo 2>/dev/null)
+ip_str=$(ip -4 -o addr show dev eth0 2>/dev/null | awk '{print $4; exit}')
+
+read -r bmc_op < /sys/class/net/eth0/operstate 2>/dev/null || bmc_op="unknown"
+read -r bmc_spd < /sys/class/net/eth0/speed 2>/dev/null || bmc_spd=""
+read -r bmc_dup < /sys/class/net/eth0/duplex 2>/dev/null || bmc_dup=""
+read -r bmc_rx < /sys/class/net/eth0/statistics/rx_bytes 2>/dev/null || bmc_rx="0"
+read -r bmc_tx < /sys/class/net/eth0/statistics/tx_bytes 2>/dev/null || bmc_tx="0"
+read -r bmc_mac < /sys/class/net/eth0/address 2>/dev/null || bmc_mac=""
+
+postcode=""
+[ -r /var/log/postcodes.log ] && postcode=$(tail -n 1 /var/log/postcodes.log 2>/dev/null || true)
+if [ -z "$postcode" ]; then
+  bpc_last=$(devmem 0xb800804c 8 2>/dev/null || true)
+  [ -n "$bpc_last" ] && postcode="${bpc_last} (live BPCFA1L)" || postcode="none"
+fi
+
+udcs=""
+for u in /sys/class/udc/*; do
+  [ -e "$u" ] || continue
+  read -r st < "$u/state" 2>/dev/null || st="idle"
+  udcs="${udcs}${u##*/}(${st:-idle}) "
+done
+
+iso_lun=""
+if [ -r /sys/kernel/config/usb_gadget/newbmc_vmass/functions/mass_storage.0/lun.0/file ]; then
+  read -r iso_lun < /sys/kernel/config/usb_gadget/newbmc_vmass/functions/mass_storage.0/lun.0/file 2>/dev/null || iso_lun=""
+fi
+iso_udc=""
+if [ -r /sys/kernel/config/usb_gadget/newbmc_vmass/UDC ]; then
+  read -r iso_udc < /sys/kernel/config/usb_gadget/newbmc_vmass/UDC 2>/dev/null || iso_udc=""
+fi
+iso_status="${iso_lun:-none} (udc:${iso_udc:-unbound})"
+
+nbd_active="false"; nbd_url=""; nbd_size="0"
+if [ "$iso_lun" = "/dev/nbd0" ] && [ -r /var/run/bmc-http-nbd.info ]; then
+  nbd_active="true"
+  nbd_url=$(awk -F= '$1=="url"{print substr($0,5)}' /var/run/bmc-http-nbd.info 2>/dev/null || true)
+  nbd_size=$(awk -F= '$1=="size"{print $2}' /var/run/bmc-http-nbd.info 2>/dev/null || echo 0)
+fi
+
+iso_files=$(bmc-iso list 2>/dev/null || true)
+
+sh_type=""; sh_target=""; sh_user=""; sh_has_pass="false"; sh_opts=""; sh_mounted="false"
+while IFS= read -r sline || [ -n "$sline" ]; do
+  case "$sline" in
+    type=*)     sh_type=${sline#type=} ;;
+    target=*)   sh_target=${sline#target=} ;;
+    user=*)     sh_user=${sline#user=} ;;
+    has_pass=1) sh_has_pass="true" ;;
+    opts=*)     sh_opts=${sline#opts=} ;;
+    mounted=1)  sh_mounted="true" ;;
+  esac
+done <<EOF
+$(bmc-iso share-status 2>/dev/null || true)
+EOF
+
+hid_udc="$iso_udc"
+[ -r /sys/kernel/config/usb_gadget/newbmc_hid/UDC ] && read -r hid_udc < /sys/kernel/config/usb_gadget/newbmc_hid/UDC 2>/dev/null || true
+hid_status="hid-udc: ${hid_udc:-unbound} kbd:$([ -c /dev/hidg0 ] && echo ok || echo no) mse:$([ -c /dev/hidg1 ] && echo ok || echo no)"
+
+vcd_status=$([ -c /dev/vcd0 ] && echo "/dev/vcd0 ready (:5901)" || echo "/dev/vcd0 missing")
+kvmd_status=$(pidof bmc-kvmd >/dev/null 2>&1 && echo "running (:5901)" || echo "stopped")
+ipmid_status=$(pidof bmc-ipmid >/dev/null 2>&1 && echo "running (UDP :623)" || echo "stopped")
+
+read -r wdt_to < /sys/class/watchdog/watchdog0/timeout 2>/dev/null || wdt_to="-"
+read -r wdt_st < /sys/class/watchdog/watchdog0/state 2>/dev/null || wdt_st="-"
+wdt_daemon="stopped"
+if [ -r /var/run/watchdog.pid ]; then
+  read -r wpid < /var/run/watchdog.pid 2>/dev/null || wpid=""
+  [ -n "$wpid" ] && [ -d "/proc/$wpid" ] && wdt_daemon="running"
+fi
+wdt_status="timeout=${wdt_to}s state=${wdt_st} daemon=${wdt_daemon}"
+
+fan_mode="standard"
+for fm in /var/lib/new-bmc/fan.mode; do
+  [ -r "$fm" ] && { read -r fan_mode < "$fm" || true; break; }
+done
+
+peci_out=""
+for d in /sys/class/hwmon/hwmon*; do
+  [ -r "$d/name" ] || continue
+  read -r nm < "$d/name" 2>/dev/null || continue
+  case "$nm" in
+    *peci*|*cputemp*|*dimmtemp*)
+      for tf in "$d"/temp*_input; do
+        [ -r "$tf" ] || continue
+        read -r tv < "$tf" 2>/dev/null || continue
+        peci_out="${peci_out}${nm}_${tf##*/}: ${tv}
+"
+      done
+      ;;
+  esac
+done
+if [ -z "$peci_out" ] && [ "$pg" = "1" ]; then
+  for d in /sys/class/hwmon/hwmon*; do
+    [ -r "$d/name" ] || continue
+    read -r nm < "$d/name" 2>/dev/null || continue
+    case "$nm" in
+      nct677*)
+        if [ -r "$d/temp7_input" ]; then
+          read -r tv < "$d/temp7_input" 2>/dev/null || tv=""
+          if [ -n "$tv" ] && [ "$tv" -gt 0 ] 2>/dev/null && [ "$tv" -lt 125000 ] 2>/dev/null; then
+            peci_out=$(awk -v mv="$tv" 'BEGIN { printf "PECI Agent 0 (NCT6776F): +%.1f C", mv / 1000.0 }')
+          fi
+        fi
+        ;;
+    esac
+  done
+fi
+if [ -z "$peci_out" ]; then
+  if [ "$pg" = "1" ]; then
+    peci_out="PECI active (awaiting CPU package temp)"
+  else
+    peci_out="PECI idle (host off)"
+  fi
+fi
+
+sel_out="(SEL empty)"
+for sf in /var/lib/new-bmc/sel.log /var/log/sel.log; do
+  [ -r "$sf" ] && { sel_out=$(tail -n 15 "$sf" 2>/dev/null || true); break; }
+done
+
+adc_vals=""
+if [ -d /sys/bus/iio/devices/iio:device0 ]; then
+  for ch in 0 1 2 3 4 5 6 7; do
+    f="/sys/bus/iio/devices/iio:device0/in_voltage${ch}_raw"
+    if [ -r "$f" ]; then
+      read -r av < "$f" 2>/dev/null || av=""
+      adc_vals="${adc_vals}ch${ch}:${av} "
+    fi
+  done
+else
+  adc_vals="unavailable"
+fi
+
+if [ "$pg" = "1" ]; then
+  sensors_out=$(sensors 2>/dev/null | head -n 70 || true)
+  case "$sensors_out" in
+    *nct677*) ;;
+    *)
+      bmc-fan check >/dev/null 2>&1 || true
+      sensors_out=$(sensors 2>/dev/null | head -n 70 || true)
+      ;;
+  esac
+  [ -n "$sensors_out" ] || sensors_out="No hwmon active (I2C probe pending)"
+else
+  sensors_out="Host in S5 standby (power=off) — NCT6776F I2C bus unpowered by board rails"
+fi
+
+host_fresh="false"
+host_telem_file="/dev/null"
+if host_is_fresh; then
+  host_fresh="true"
+  host_telem_file="/tmp/host_telemetry.json"
+fi
+
+bios_des=$(json_file_or_null "$DATA_CONF_DIR/bios-desired.json")
+[ "$bios_des" != "null" ] || bios_des=$(json_file_or_null "/tmp/bios-desired.json")
+bios_pend="false"
+[ -r "$DATA_CONF_DIR/bios-sync-pending.json" ] || [ -r /tmp/bios-sync-pending.json ] && bios_pend="true"
+bios_ack=$(json_file_or_null /tmp/bios_sync_ack.json)
+fw_flash_st=$(json_file_or_null /tmp/bmc_fw_flash.state)
+bios_bk_st=$(json_file_or_null /tmp/host_bios_bk.state)
+bios_fl_st=$(json_file_or_null /tmp/host_bios_flash.state)
+
+F_power="$power" F_policy="$policy" F_uid="$uid_val" F_ip="$ip_str" F_mem="$mem_str" \
+F_load="$load_str" F_uptime="$uptime_str" F_postcode="$postcode" F_udcs="$udcs" \
+F_iso="$iso_status" F_iso_files="$iso_files" F_hid="$hid_status" F_vcd="$vcd_status" \
+F_sh_type="$sh_type" F_sh_target="$sh_target" F_sh_user="$sh_user" F_sh_opts="$sh_opts" \
+F_sh_has_pass="$sh_has_pass" F_sh_mounted="$sh_mounted" \
+F_nbd_active="$nbd_active" F_nbd_url="$nbd_url" F_nbd_size="$nbd_size" \
+F_bmc_op="$bmc_op" F_bmc_spd="$bmc_spd" F_bmc_dup="$bmc_dup" F_bmc_mac="$bmc_mac" F_bmc_rx="$bmc_rx" F_bmc_tx="$bmc_tx" \
+F_kvmd="$kvmd_status" F_ipmid="$ipmid_status" F_wdt="$wdt_status" F_fan_mode="$fan_mode" \
+F_bios_mux="$bios_mux" F_adc="$adc_vals" F_peci="$peci_out" F_sel="$sel_out" \
+F_power_detail="$power_v" F_sensors="$sensors_out" \
+F_host_fresh="$host_fresh" F_host_file="$host_telem_file" \
+F_bios_des="$bios_des" F_bios_pend="$bios_pend" F_bios_ack="$bios_ack" \
+F_fw_flash="$fw_flash_st" F_bios_bk="$bios_bk_st" F_bios_fl="$bios_fl_st" \
+awk 'function esc(s){gsub(/\r/,"",s);gsub(/\\/,"\\\\",s);gsub(/"/,"\\\"",s);gsub(/\n/,"\\\\n",s);return s}
+BEGIN {
+  ht = "null";
+  if (ENVIRON["F_host_fresh"] == "true") {
+    hf = ENVIRON["F_host_file"];
+    if ((getline raw < hf) > 0 && substr(raw, 1, 1) == "{") {
+      ht = raw;
+    }
+    close(hf);
+  }
+  printf "Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n";
+  printf "{\"ok\":true,\"power\":\"%s\",\"policy\":\"%s\",\"uid\":\"%s\",\"ip\":\"%s\",\"mem\":\"%s\",\"load\":\"%s\",\"uptime\":\"%s\",\"postcode\":\"%s\",\"udcs\":\"%s\",\"iso\":\"%s\",\"iso_files\":\"%s\",\"iso_nbd\":{\"active\":%s,\"url\":\"%s\",\"size\":%s},\"iso_share\":{\"type\":\"%s\",\"target\":\"%s\",\"user\":\"%s\",\"has_pass\":%s,\"opts\":\"%s\",\"mounted\":%s},\"bmc_nic\":{\"if\":\"eth0\",\"state\":\"%s\",\"speed\":\"%s\",\"duplex\":\"%s\",\"mac\":\"%s\",\"rx_bytes\":%s,\"tx_bytes\":%s},\"hid\":\"%s\",\"vcd\":\"%s\",\"kvmd\":\"%s\",\"ipmid\":\"%s\",\"wdt\":\"%s\",\"fan_mode\":\"%s\",\"bios_mux\":\"%s\",\"adc\":\"%s\",\"peci\":\"%s\",\"sel\":\"%s\",\"power_detail\":\"%s\",\"sensors\":\"%s\",\"host_fresh\":%s,\"host_telemetry\":%s,\"bios_config\":{\"desired\":%s,\"pending\":%s,\"ack\":%s},\"fw_flash\":%s,\"bios_job\":{\"backup\":%s,\"flash\":%s}}\n",
+    esc(ENVIRON["F_power"]), esc(ENVIRON["F_policy"]), esc(ENVIRON["F_uid"]), esc(ENVIRON["F_ip"]),
+    esc(ENVIRON["F_mem"]), esc(ENVIRON["F_load"]), esc(ENVIRON["F_uptime"]), esc(ENVIRON["F_postcode"]),
+    esc(ENVIRON["F_udcs"]), esc(ENVIRON["F_iso"]), esc(ENVIRON["F_iso_files"]),
+    ENVIRON["F_nbd_active"], esc(ENVIRON["F_nbd_url"]), (ENVIRON["F_nbd_size"] == "" ? "0" : ENVIRON["F_nbd_size"]),
+    esc(ENVIRON["F_sh_type"]), esc(ENVIRON["F_sh_target"]), esc(ENVIRON["F_sh_user"]),
+    ENVIRON["F_sh_has_pass"], esc(ENVIRON["F_sh_opts"]), ENVIRON["F_sh_mounted"],
+    esc(ENVIRON["F_bmc_op"]), esc(ENVIRON["F_bmc_spd"]), esc(ENVIRON["F_bmc_dup"]), esc(ENVIRON["F_bmc_mac"]),
+    (ENVIRON["F_bmc_rx"] == "" ? "0" : ENVIRON["F_bmc_rx"]), (ENVIRON["F_bmc_tx"] == "" ? "0" : ENVIRON["F_bmc_tx"]),
+    esc(ENVIRON["F_hid"]), esc(ENVIRON["F_vcd"]), esc(ENVIRON["F_kvmd"]), esc(ENVIRON["F_ipmid"]), esc(ENVIRON["F_wdt"]),
+    esc(ENVIRON["F_fan_mode"]), esc(ENVIRON["F_bios_mux"]), esc(ENVIRON["F_adc"]), esc(ENVIRON["F_peci"]),
+    esc(ENVIRON["F_sel"]), esc(ENVIRON["F_power_detail"]), esc(ENVIRON["F_sensors"]),
+    ENVIRON["F_host_fresh"], ht,
+    ENVIRON["F_bios_des"], ENVIRON["F_bios_pend"], ENVIRON["F_bios_ack"],
+    ENVIRON["F_fw_flash"], ENVIRON["F_bios_bk"], ENVIRON["F_bios_fl"];
+}'

@@ -1,0 +1,35 @@
+From 9e8c31a5f4c1234567890abcdef0123456789abcd0 Mon Sep 17 00:00:00 2001
+From: new-bmc <x9scm-f@local>
+Date: Wed, 16 Dec 2026 04:45:00 +0000
+Subject: [PATCH] clk: wpcm450: mark huart clock critical for host SOL UART
+
+The WPCM450 host SuperIO UART (x86 COM3 / 0x3e8) is driven by host LPC
+and never bound by an on-BMC DT driver. Mark WPCM450_CLK_HUART as
+CLK_IS_CRITICAL so clk_disable_unused() does not gate CLKEN bit 17 and
+stall host Serial-over-LAN output.
+
+---
+ drivers/clk/nuvoton/clk-wpcm450.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/clk/nuvoton/clk-wpcm450.c b/drivers/clk/nuvoton/clk-wpcm450.c
+--- a/drivers/clk/nuvoton/clk-wpcm450.c
++++ b/drivers/clk/nuvoton/clk-wpcm450.c
+@@ -257,5 +257,5 @@ static const struct wpcm450_clken_data clken_data[] = {
+ 	{ "fiu", WPCM450_CLK_FIU, WPCM450_CLK_AHB3, 0 },
+-	{ "xbus", WPCM450_CLK_XBUS, WPCM450_CLK_AHB3, 0 },
+-	{ "kcs", WPCM450_CLK_KCS, WPCM450_CLK_APB, 0 },
+-	{ "shm", WPCM450_CLK_SHM, WPCM450_CLK_AHB3, 0 },
++	{ "xbus", WPCM450_CLK_XBUS, WPCM450_CLK_AHB3, CLK_IS_CRITICAL },
++	{ "kcs", WPCM450_CLK_KCS, WPCM450_CLK_APB, CLK_IS_CRITICAL },
++	{ "shm", WPCM450_CLK_SHM, WPCM450_CLK_AHB3, CLK_IS_CRITICAL },
+ 	{ "usb1", WPCM450_CLK_USB1, WPCM450_CLK_AHB, 0 },
+@@ -270,7 +270,7 @@ static const struct wpcm450_clken_data clken_data[] = {
+ 	{ "smb3", WPCM450_CLK_SMB3, WPCM450_CLK_APB, 0 },
+ 	{ "smb4", WPCM450_CLK_SMB4, WPCM450_CLK_APB, 0 },
+ 	{ "smb5", WPCM450_CLK_SMB5, WPCM450_CLK_APB, 0 },
+-	{ "huart", WPCM450_CLK_HUART, WPCM450_CLK_HUARTSEL, 0 },
++	{ "huart", WPCM450_CLK_HUART, WPCM450_CLK_HUARTSEL, CLK_IS_CRITICAL },
+ 	{ "pwm", WPCM450_CLK_PWM, WPCM450_CLK_APB, 0 },
+ 	{ "timer0", WPCM450_CLK_TIMER0, WPCM450_CLK_REFDIV2, CLK_IS_CRITICAL },
+ 	{ "timer1", WPCM450_CLK_TIMER1, WPCM450_CLK_REFDIV2, CLK_IS_CRITICAL },

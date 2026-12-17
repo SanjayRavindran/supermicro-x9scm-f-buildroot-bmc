@@ -1,0 +1,44 @@
+#!/bin/sh
+set -e
+
+SEL_FILE="/var/log/sel.log"
+if [ -d /var/lib/new-bmc ] && [ -w /var/lib/new-bmc ]; then
+  SEL_FILE="/var/lib/new-bmc/sel.log"
+fi
+mkdir -p "$(dirname "$SEL_FILE")"
+MAX_LINES=1000
+
+case "${1:-list}" in
+  list)
+    [ -f "$SEL_FILE" ] || { echo "(SEL empty)"; exit 0; }
+    if [ -n "${2:-}" ]; then
+      tail -n "$2" "$SEL_FILE"
+    else
+      cat "$SEL_FILE"
+    fi
+    ;;
+  add)
+    sev="${2:-INFO}"
+    sensor="${3:-BMC}"
+    shift 3 2>/dev/null || true
+    msg="${*:-event}"
+    ts=$(date -u +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || echo "1970-01-01T00:00:00Z")
+    printf '%s | %-5s | %-16s | %s\n' "$ts" "$sev" "$sensor" "$msg" >> "$SEL_FILE"
+    # Trim oldest records if log grows beyond MAX_LINES
+    lines=$(wc -l < "$SEL_FILE")
+    if [ "$lines" -gt "$MAX_LINES" ]; then
+      tail -n "$MAX_LINES" "$SEL_FILE" > "${SEL_FILE}.tmp" && mv "${SEL_FILE}.tmp" "$SEL_FILE"
+    fi
+    ;;
+  clear)
+    : > "$SEL_FILE"
+    echo "SEL cleared ($SEL_FILE)"
+    ;;
+  path)
+    echo "$SEL_FILE"
+    ;;
+  *)
+    echo "Usage: $0 {list [N]|add <sev> <sensor> <msg>|clear|path}" >&2
+    exit 2
+    ;;
+esac

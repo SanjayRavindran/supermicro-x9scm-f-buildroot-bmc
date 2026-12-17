@@ -1,0 +1,122 @@
+#!/bin/sh
+
+PATH="/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+export PATH
+
+qs_param() {
+  key="$1"
+  printf '%s' "${QUERY_STRING:-}" | tr '&' '\n' | awk -F= -v k="$key" '$1==k {print substr($0, length(k)+2); exit}'
+}
+
+host_is_fresh() {
+  [ -r /tmp/host_telemetry.json ] || return 1
+  now_s=$(date +%s 2>/dev/null || echo 0)
+  ft_s=$(date -r /tmp/host_telemetry.json +%s 2>/dev/null || echo 0)
+  [ $((now_s - ft_s)) -le 15 ] 2>/dev/null
+}
+
+start_mode=$(qs_param start)
+dl_mode=$(qs_param download)
+
+if [ "$dl_mode" = "1" ]; then
+  if [ ! -r /tmp/host_bios_backup.bin ]; then
+    printf 'Status: 404 Not Found\r\nContent-Type: application/json\r\n\r\n{"ok":false,"error":"No cached host BIOS backup ready"}\n'
+    exit 0
+  fi
+  sz=$(wc -c < /tmp/host_bios_backup.bin)
+  sha=$(sha256sum /tmp/host_bios_backup.bin | awk '{print $1}')
+  printf 'Content-Type: application/octet-stream\r\n'
+  printf 'Content-Disposition: attachment; filename="x9scm-f-bios-backup.bin"\r\n'
+  printf 'Content-Length: %s\r\n' "$sz"
+  printf 'X-SHA256: %s\r\n' "$sha"
+  printf 'Cache-Control: no-store\r\n\r\n'
+  cat /tmp/host_bios_backup.bin
+  exit 0
+fi
+
+g0=$(devmem 0xb8003020 32 2>/dev/null || echo "0")
+if [ $(((g0 >> 11) & 1)) -eq 1 ]; then
+  if ! host_is_fresh; then
+    printf 'Status: 409 Conflict\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n\r\n{"ok":false,"error":"Host is ON and in-band bmc-host-agent is offline (power off host for FIU CS3 or run agent on host)"}\n'
+    exit 0
+  fi
+  jid="bk-$(date +%s)-$$"
+  rm -f /tmp/host_bios_backup.bin
+  printf '{"ok":true,"state":"running","id":"%s"}\n' "$jid" > /tmp/host_bios_bk.state
+  printf '{"id":"%s"}\n' "$jid" > /tmp/host_bios_bk.req
+  if [ "$start_mode" = "1" ]; then
+    printf 'Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n{"ok":true,"started":true,"mode":"inband","id":"%s"}\n' "$jid"
+    exit 0
+  fi
+  # Wait up to 30s for synchronous callers
+  i=0
+  while [ "$i" -lt 30 ]; do
+    if [ -r /tmp/host_bios_backup.bin ] && grep -q '"state":"ready"' /tmp/host_bios_bk.state 2>/dev/null; then
+      sz=$(wc -c < /tmp/host_bios_backup.bin)
+      sha=$(sha256sum /tmp/host_bios_backup.bin | awk '{print $1}')
+      printf 'Content-Type: application/octet-stream\r\n'
+      printf 'Content-Disposition: attachment; filename="x9scm-f-bios-backup.bin"\r\n'
+      printf 'Content-Length: %s\r\nX-SHA256: %s\r\nCache-Control: no-store\r\n\r\n' "$sz" "$sha"
+      cat /tmp/host_bios_backup.bin
+      exit 0
+    fi
+    sleep 1
+    i=$((i + 1))
+  done
+  printf 'Status: 504 Gateway Timeout\r\nContent-Type: application/json\r\n\r\n{"ok":false,"error":"Timed out waiting for in-band host BIOS backup"}\n'
+  exit 0
+fi
+
+# Host is OFF -> attempt FIU CS3 SPI backup (works when custom A/B + CS3 PCB installed)
+rounds=$(qs_param rounds)
+[ "$rounds" = "3" ] || rounds=1
+
+TMP1="/tmp/host_bios_bk1.bin"
+TMP2="/tmp/host_bios_bk2.bin"
+TMP3="/tmp/host_bios_bk3.bin"
+rm -f "$TMP1" "$TMP2" "$TMP3"
+cleanup() { rm -f "$TMP1" "$TMP2" "$TMP3"; }
+trap cleanup EXIT INT TERM
+
+if ! bmc-bios-flash read "$TMP1" >/tmp/bios_bk.log 2>&1; then
+  err=$(tr '\n' ' ' < /tmp/bios_bk.log 2>/dev/null || echo "read failed")
+  if [ "$start_mode" = "1" ]; then
+    printf 'Status: 500 Internal Server Error\r\nContent-Type: application/json\r\n\r\n{"ok":false,"error":"%s (note: keep Host ON for in-band flashrom backup without CS3 mod)"}\n' "$err"
+  else
+    printf 'Status: 500 Internal Server Error\r\nContent-Type: application/json\r\n\r\n{"ok":false,"error":"%s"}\n' "$err"
+  fi
+  exit 0
+fi
+
+sz=$(wc -c < "$TMP1" 2>/dev/null || echo "0")
+[ "$sz" -eq 8388608 ] 2>/dev/null || {
+  printf 'Status: 500 Internal Server Error\r\nContent-Type: application/json\r\n\r\n{"ok":false,"error":"Unexpected size %s bytes"}\n' "$sz"
+  exit 0
+}
+h1=$(sha256sum "$TMP1" | awk '{print $1}')
+
+if [ "$rounds" = "3" ]; then
+  if ! bmc-bios-flash read "$TMP2" >>/tmp/bios_bk.log 2>&1 || \
+     ! bmc-bios-flash read "$TMP3" >>/tmp/bios_bk.log 2>&1; then
+    printf 'Status: 500 Internal Server Error\r\nContent-Type: application/json\r\n\r\n{"ok":false,"error":"3-pass read failed"}\n'
+    exit 0
+  fi
+  h2=$(sha256sum "$TMP2" | awk '{print $1}')
+  h3=$(sha256sum "$TMP3" | awk '{print $1}')
+  if [ "$h1" != "$h2" ] || [ "$h1" != "$h3" ]; then
+    printf 'Status: 500 Internal Server Error\r\nContent-Type: application/json\r\n\r\n{"ok":false,"error":"3-pass integrity mismatch"}\n'
+    exit 0
+  fi
+fi
+
+if [ "$start_mode" = "1" ]; then
+  cp -f "$TMP1" /tmp/host_bios_backup.bin
+  printf '{"ok":true,"state":"ready","id":"oob","sha256":"%s","size":8388608}\n' "$h1" > /tmp/host_bios_bk.state
+  printf 'Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n{"ok":true,"started":true,"mode":"oob","id":"oob"}\n'
+  exit 0
+fi
+
+printf 'Content-Type: application/octet-stream\r\n'
+printf 'Content-Disposition: attachment; filename="x9scm-f-bios-backup.bin"\r\n'
+printf 'Content-Length: %s\r\nX-SHA256: %s\r\nX-Backup-Rounds: %s\r\nCache-Control: no-store\r\n\r\n' "$sz" "$h1" "$rounds"
+cat "$TMP1"

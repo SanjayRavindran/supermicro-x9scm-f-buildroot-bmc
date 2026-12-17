@@ -1,0 +1,22 @@
+#!/bin/sh
+set -e
+
+case "${1:-status}" in
+  status)
+    found=0
+    for dev in /dev/ipmi-kcs1 /dev/ipmi-kcs2 /dev/ipmi-kcs3; do
+      if [ -c "$dev" ]; then
+        echo "$dev: present"
+        found=1
+      fi
+    done
+    [ "$found" = "1" ] || echo "No /dev/ipmi-kcs* devices found (check lpc-kcs DT & CONFIG_IPMI_KCS_BMC_CDEV_IPMI)"
+    if [ -r /proc/interrupts ]; then
+      grep -i "kcs" /proc/interrupts 2>/dev/null || true
+    fi
+    ;;
+  *)
+    echo "Usage: $0 {status}" >&2
+    exit 2
+    ;;
+esac

@@ -1,0 +1,231 @@
+#!/bin/sh
+set -e
+
+PATH="/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+export PATH
+
+RUNTIME_CONF_DIR="/etc/new-bmc"
+DATA_CONF_DIR="/var/lib/new-bmc/config"
+DEFAULT_POLICY="always-off"
+
+gpio_chip_line() {
+  gpiofind "$1" 2>/dev/null
+}
+
+gpio_read_name() {
+  line=$(gpio_chip_line "$1")
+  [ -n "$line" ] || return 1
+  gpioget $line 2>/dev/null
+}
+
+led_get() {
+  p="/sys/class/leds/$1/brightness"
+  [ -r "$p" ] && cat "$p" 2>/dev/null || echo "unknown"
+}
+
+pulse_active_low() {
+  line_name="$1"
+  ms="$2"
+  line=$(gpio_chip_line "$line_name")
+  [ -n "$line" ] || { echo "GPIO line '$line_name' not found" >&2; exit 1; }
+  gpioset -m time -u "${ms}000" $line=0
+  gpioset $line=1
+}
+
+get_power_good() {
+  val=$(gpio_read_name "power-chassis-good") || { echo "unknown"; return 1; }
+  [ "$val" = "1" ] && echo "on" || echo "off"
+}
+
+policy_file_read() {
+  for f in "$DATA_CONF_DIR/power-policy" "$RUNTIME_CONF_DIR/power-policy"; do
+    if [ -r "$f" ]; then
+      tr -d ' \t\r\n' < "$f"
+      return 0
+    fi
+  done
+  echo "$DEFAULT_POLICY"
+}
+
+policy_file_write() {
+  val="$1"
+  mkdir -p "$RUNTIME_CONF_DIR"
+  printf '%s\n' "$val" > "$RUNTIME_CONF_DIR/power-policy"
+  if [ -d /var/lib/new-bmc ] && [ -w /var/lib/new-bmc ]; then
+    mkdir -p "$DATA_CONF_DIR"
+    printf '%s\n' "$val" > "$DATA_CONF_DIR/power-policy"
+  fi
+}
+
+record_last_state() {
+  st="$1"
+  mkdir -p "$RUNTIME_CONF_DIR"
+  printf '%s\n' "$st" > "$RUNTIME_CONF_DIR/last-power-state"
+  if [ -d /var/lib/new-bmc ] && [ -w /var/lib/new-bmc ]; then
+    mkdir -p "$DATA_CONF_DIR"
+    printf '%s\n' "$st" > "$DATA_CONF_DIR/last-power-state"
+  fi
+}
+
+log_sel() {
+  command -v bmc-sel >/dev/null 2>&1 && bmc-sel add "$1" "Power" "$2" || true
+}
+
+do_power_on() {
+  cur=$(get_power_good 2>/dev/null || echo "off")
+  if [ "$cur" = "on" ]; then
+    echo "already on"
+    record_last_state "on"
+    return 0
+  fi
+  pulse_active_low "power-chassis-control-n" 500
+  log_sel INFO "Chassis power on pulsed (500 ms)"
+  i=0
+  while [ "$i" -lt 30 ]; do
+    if [ "$(get_power_good 2>/dev/null || echo off)" = "on" ]; then
+      record_last_state "on"
+      echo "on"
+      return 0
+    fi
+    usleep 100000 2>/dev/null || sleep 1
+    i=$((i + 1))
+  done
+  record_last_state "on"
+  get_power_good || true
+}
+
+do_soft_off() {
+  cur=$(get_power_good 2>/dev/null || echo "on")
+  if [ "$cur" = "off" ]; then
+    echo "already off"
+    record_last_state "off"
+    return 0
+  fi
+  pulse_active_low "power-chassis-control-n" 500
+  log_sel INFO "Chassis soft shutdown pulsed (500 ms)"
+  record_last_state "off"
+  echo "soft-off pulsed"
+}
+
+do_force_off() {
+  cur=$(get_power_good 2>/dev/null || echo "on")
+  if [ "$cur" = "off" ]; then
+    echo "already off"
+    record_last_state "off"
+    return 0
+  fi
+  line=$(gpio_chip_line "power-chassis-control-n")
+  [ -n "$line" ] || { echo "GPIO line 'power-chassis-control-n' not found" >&2; exit 1; }
+
+  gpioset -m signal $line=0 &
+  hold_pid=$!
+  trap 'kill "$hold_pid" 2>/dev/null || true; wait "$hold_pid" 2>/dev/null || true; gpioset $line=1 2>/dev/null || true' EXIT INT TERM
+
+  i=0
+  while [ "$i" -lt 28 ]; do
+    usleep 200000 2>/dev/null || sleep 1
+    if [ "$(get_power_good 2>/dev/null || echo on)" = "off" ]; then
+      break
+    fi
+    i=$((i + 1))
+  done
+
+  kill "$hold_pid" 2>/dev/null || true
+  wait "$hold_pid" 2>/dev/null || true
+  gpioset $line=1
+  trap - EXIT INT TERM
+
+  log_sel WARN "Chassis forced power-off"
+  record_last_state "off"
+  get_power_good || true
+}
+
+case "${1:-status}" in
+  status)
+    if [ "${2:-}" = "-v" ]; then
+      pg=$(gpio_read_name "power-chassis-good" || echo "?")
+      ri=$(gpio_read_name "host-reset-in" || echo "?")
+      hi=$(gpio_read_name "hwm-i2c-ready" || echo "?")
+      pw="off"
+      [ "$pg" = "1" ] && pw="on"
+      printf 'power: %s\n' "$pw"
+      printf 'power-chassis-good (gpio0.11): %s\n' "$pg"
+      printf 'host-reset-in (gpio0.13): %s\n' "$ri"
+      printf 'hwm-i2c-ready (gpio5.1): %s\n' "$hi"
+      printf 'uid-led (gpio1.7): %s\n' "$(led_get uid)"
+      printf 'overheat-led (gpio5.3): %s\n' "$(led_get overheat)"
+      printf 'power-policy: %s\n' "$(policy_file_read)"
+    else
+      get_power_good
+    fi
+    ;;
+  on)
+    do_power_on
+    ;;
+  soft-off|acpi-off)
+    do_soft_off
+    ;;
+  off|force-off)
+    do_force_off
+    ;;
+  cycle)
+    delay="${2:-5}"
+    if [ "$(get_power_good 2>/dev/null || echo off)" = "on" ]; then
+      do_force_off >/dev/null
+      i=0
+      while [ "$i" -lt 20 ]; do
+        [ "$(get_power_good 2>/dev/null || echo off)" = "off" ] && break
+        sleep 1
+        i=$((i + 1))
+      done
+    fi
+    sleep "$delay"
+    do_power_on
+    log_sel INFO "Chassis power cycle (${delay}s off)"
+    ;;
+  reset)
+    if [ "${2:-}" != "--force" ] && [ "$(get_power_good 2>/dev/null || echo off)" != "on" ]; then
+      echo "host is off (use 'bmc-power reset --force' to override)" >&2
+      exit 1
+    fi
+    pulse_active_low "host-reset-control-n" 500
+    log_sel INFO "Host hard reset pulsed (500 ms)"
+    echo "reset pulsed"
+    ;;
+  nmi)
+    pulse_active_low "host-nmi-n" 200
+    log_sel WARN "Host NMI diagnostic pulse (200 ms)"
+    echo "nmi pulsed"
+    ;;
+  policy)
+    if [ -z "${2:-}" ]; then
+      policy_file_read
+    else
+      case "$2" in
+        always-off|always-on|restore)
+          policy_file_write "$2"
+          echo "$2"
+          ;;
+        *)
+          echo "Usage: $0 policy [always-off|always-on|restore]" >&2
+          exit 2
+          ;;
+      esac
+    fi
+    ;;
+  uid-on)
+    echo none > /sys/class/leds/uid/trigger 2>/dev/null || true
+    echo 1 > /sys/class/leds/uid/brightness 2>/dev/null || gpioset $(gpio_chip_line "led-uid")=1
+    ;;
+  uid-off)
+    echo none > /sys/class/leds/uid/trigger 2>/dev/null || true
+    echo 0 > /sys/class/leds/uid/brightness 2>/dev/null || gpioset $(gpio_chip_line "led-uid")=0
+    ;;
+  uid-blink)
+    echo timer > /sys/class/leds/uid/trigger 2>/dev/null || echo 1 > /sys/class/leds/uid/brightness
+    ;;
+  *)
+    echo "Usage: $0 {status [-v]|on|soft-off|off|force-off|cycle [sec]|reset [--force]|nmi|policy [always-off|always-on|restore]|uid-on|uid-off|uid-blink}" >&2
+    exit 2
+    ;;
+esac

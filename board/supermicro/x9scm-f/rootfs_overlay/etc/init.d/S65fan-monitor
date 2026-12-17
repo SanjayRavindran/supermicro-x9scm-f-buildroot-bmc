@@ -1,0 +1,24 @@
+#!/bin/sh
+set -e
+
+PATH="/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+export PATH
+
+PID_FILE="/var/run/fan-monitor.pid"
+
+case "${1:-start}" in
+  start)
+    printf "Starting NCT6776F fan & thermal monitor... "
+    bmc-fan monitor >/dev/null 2>&1 &
+    echo "$!" > "$PID_FILE"
+    echo "OK"
+    ;;
+  stop)
+    [ -f "$PID_FILE" ] && kill "$(cat "$PID_FILE")" 2>/dev/null || true
+    rm -f "$PID_FILE"
+    ;;
+  restart)
+    "$0" stop
+    "$0" start
+    ;;
+esac

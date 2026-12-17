@@ -1,0 +1,131 @@
+#!/bin/sh
+set -e
+
+HOST_BIOS_BYTES=8388608
+MUX_WAS_CHANGED=0
+SPI_DEV_NAME=""
+
+find_cs1_dev() {
+  for d in /sys/bus/spi/devices/spi*.3 /sys/bus/spi/devices/spi*.1; do
+    [ -e "$d" ] && { basename "$d"; return 0; }
+  done
+  return 1
+}
+
+find_host_bios_mtd() {
+  for m in /sys/class/mtd/mtd*; do
+    [ -f "$m/name" ] || continue
+    case "$m" in *ro) continue ;; esac
+    if [ "$(cat "$m/name")" = "host-bios" ]; then
+      echo "/dev/$(basename "$m")"
+      return 0
+    fi
+  done
+  return 1
+}
+
+cleanup() {
+  if [ -n "$SPI_DEV_NAME" ] && [ -e "/sys/bus/spi/drivers/spi-nor/$SPI_DEV_NAME" ]; then
+    printf "%s" "$SPI_DEV_NAME" > /sys/bus/spi/drivers/spi-nor/unbind 2>/dev/null || true
+  fi
+  if [ "$MUX_WAS_CHANGED" = "1" ]; then
+    bmc-bios-mux host >/dev/null 2>&1 || true
+  fi
+}
+
+attach_cs1() {
+  SPI_DEV_NAME=$(find_cs1_dev || true)
+  [ -n "$SPI_DEV_NAME" ] || { echo "FIU CS3 SPI device (spi*.3 / spi*.1) not found in sysfs" >&2; exit 1; }
+  trap cleanup EXIT INT TERM
+  bmc-bios-mux bmc >/dev/null
+  MUX_WAS_CHANGED=1
+  if [ ! -e "/sys/bus/spi/drivers/spi-nor/$SPI_DEV_NAME" ]; then
+    printf "%s" "$SPI_DEV_NAME" > /sys/bus/spi/drivers/spi-nor/bind
+  fi
+  sleep 1
+  MTD_DEV=$(find_host_bios_mtd || true)
+  [ -n "$MTD_DEV" ] || {
+    echo "MTD 'host-bios' did not probe on $SPI_DEV_NAME (X9SCM-F PCB does not wire FIU CS3 to host W25Q64; matches stock SMT_X9_352.bin 'BIOS FLASH *PID1:0' / RES=12 — use host in-band 'flashrom --ifd -i bios --noverify-all')." >&2
+    exit 1
+  }
+  MTD_BASE=$(basename "$MTD_DEV")
+  MTD_SIZE=$(cat "/sys/class/mtd/$MTD_BASE/size")
+}
+
+check_host_off() {
+  force_on="${1:-0}"
+  pwr=$(bmc-power status 2>/dev/null || echo "unknown")
+  if [ "$pwr" = "on" ] && [ "$force_on" != "1" ]; then
+    echo "Refusing host BIOS write while host power is ON (pass --force-while-on to override)" >&2
+    exit 1
+  fi
+}
+
+cmd="${1:-}"
+shift 1 2>/dev/null || true
+
+case "$cmd" in
+  id)
+    attach_cs1
+    echo "Host BIOS MTD: $MTD_DEV ($SPI_DEV_NAME)"
+    echo "Size: $MTD_SIZE bytes, Erase: $(cat "/sys/class/mtd/$MTD_BASE/erasesize") bytes"
+    ;;
+  read)
+    out="${1:-}"
+    [ -n "$out" ] || { echo "Usage: $0 read <out.bin>" >&2; exit 2; }
+    attach_cs1
+    [ "$MTD_SIZE" = "$HOST_BIOS_BYTES" ] || echo "Warning: host-bios size is $MTD_SIZE bytes (expected $HOST_BIOS_BYTES)" >&2
+    dd if="$MTD_DEV" of="$out" bs=65536
+    echo "Saved $out ($(wc -c < "$out") bytes)"
+    sha256sum "$out"
+    ;;
+  verify)
+    src="${1:-}"
+    [ -f "$src" ] || { echo "File not found: $src" >&2; exit 1; }
+    sz=$(wc -c < "$src")
+    [ "$sz" = "$HOST_BIOS_BYTES" ] || { echo "Invalid image size $sz (expected $HOST_BIOS_BYTES bytes)" >&2; exit 1; }
+    attach_cs1
+    [ "$MTD_SIZE" = "$HOST_BIOS_BYTES" ] || { echo "MTD size $MTD_SIZE != $HOST_BIOS_BYTES" >&2; exit 1; }
+    tmp=$(mktemp /tmp/bios_verify.XXXXXX)
+    dd if="$MTD_DEV" of="$tmp" bs=65536 2>/dev/null
+    h_src=$(sha256sum "$src" | awk '{print $1}')
+    h_mtd=$(sha256sum "$tmp" | awk '{print $1}')
+    rm -f "$tmp"
+    echo "File SHA256:  $h_src"
+    echo "Flash SHA256: $h_mtd"
+    [ "$h_src" = "$h_mtd" ] || { echo "MISMATCH!" >&2; exit 1; }
+    echo "MATCH (verified)"
+    ;;
+  write)
+    src="${1:-}"
+    shift 1 2>/dev/null || true
+    force=0
+    force_on=0
+    for arg in "$@"; do
+      case "$arg" in
+        --force) force=1 ;;
+        --force-while-on) force_on=1 ;;
+      esac
+    done
+    [ "$force" = "1" ] || { echo "Refusing flash write without --force" >&2; exit 2; }
+    [ -f "$src" ] || { echo "File not found: $src" >&2; exit 1; }
+    sz=$(wc -c < "$src")
+    [ "$sz" = "$HOST_BIOS_BYTES" ] || { echo "Invalid image size $sz (expected $HOST_BIOS_BYTES bytes)" >&2; exit 1; }
+    check_host_off "$force_on"
+    attach_cs1
+    [ "$MTD_SIZE" = "$HOST_BIOS_BYTES" ] || { echo "MTD size $MTD_SIZE != $HOST_BIOS_BYTES" >&2; exit 1; }
+    flashcp -v "$src" "$MTD_DEV"
+    h_src=$(sha256sum "$src" | awk '{print $1}')
+    tmp=$(mktemp /tmp/bios_postverify.XXXXXX)
+    dd if="$MTD_DEV" of="$tmp" bs=65536 2>/dev/null
+    h_mtd=$(sha256sum "$tmp" | awk '{print $1}')
+    rm -f "$tmp"
+    [ "$h_src" = "$h_mtd" ] || { echo "Post-write verify FAILED ($h_src != $h_mtd)" >&2; exit 1; }
+    command -v bmc-sel >/dev/null 2>&1 && bmc-sel add INFO "Host BIOS" "Flashed host BIOS SPI via BMC ($h_src)" || true
+    echo "Host BIOS flash verified OK ($h_src)"
+    ;;
+  *)
+    echo "Usage: $0 {id|read <out.bin>|verify <in.bin>|write <in.bin> --force [--force-while-on]}" >&2
+    exit 2
+    ;;
+esac

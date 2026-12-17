@@ -1,0 +1,41 @@
+#!/bin/sh
+set -e
+
+PATH="/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+export PATH
+
+case "${1:-start}" in
+  start)
+    # Ensure host PCH owns the 8 MiB BIOS SPI flash by default (gpio4.0 HIGH)
+    bmc-bios-mux host >/dev/null 2>&1 || true
+    cur=$(bmc-power status 2>/dev/null || echo "unknown")
+    pol=$(bmc-power policy 2>/dev/null || echo "always-off")
+    printf "Checking host power state (%s, policy=%s)... " "$cur" "$pol"
+
+    if [ "$cur" = "off" ]; then
+      case "$pol" in
+        always-on)
+          bmc-power on >/dev/null 2>&1 && echo "powered on" || echo "warn"
+          ;;
+        restore)
+          last="off"
+          for f in /var/lib/new-bmc/config/last-power-state /etc/new-bmc/last-power-state; do
+            [ -r "$f" ] && { last=$(tr -d ' \t\r\n' < "$f"); break; }
+          done
+          if [ "$last" = "on" ]; then
+            bmc-power on >/dev/null 2>&1 && echo "restored on" || echo "warn"
+          else
+            echo "kept off"
+          fi
+          ;;
+        *)
+          echo "OK (host off)"
+          ;;
+      esac
+    else
+      echo "OK (host $cur)"
+    fi
+    ;;
+  stop|restart)
+    ;;
+esac

@@ -1,0 +1,74 @@
+#!/bin/sh
+set -e
+
+PATH="/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+export PATH
+
+KBD_DEV="/dev/hidg0"
+MSE_DEV="/dev/hidg1"
+HID_CFG="/sys/kernel/config/usb_gadget/newbmc_vmass"
+[ -d "/sys/kernel/config/usb_gadget/newbmc_hid" ] && HID_CFG="/sys/kernel/config/usb_gadget/newbmc_hid"
+
+oct_byte() {
+  printf '\\%03o' "$(( $1 & 0xff ))"
+}
+
+write_timeout() {
+  dev="$1"
+  data="$2"
+  (printf '%b' "$data" > "$dev") 2>/dev/null &
+  wpid=$!
+  i=0
+  while [ "$i" -lt 10 ]; do
+    kill -0 "$wpid" 2>/dev/null || { wait "$wpid"; return $?; }
+    usleep 50000 2>/dev/null || sleep 1
+    i=$((i + 1))
+  done
+  kill "$wpid" 2>/dev/null || true
+  wait "$wpid" 2>/dev/null || true
+  echo "HID write timed out ($dev — host USB may be off/suspended)" >&2
+  return 1
+}
+
+case "${1:-status}" in
+  status)
+    udc="(unbound)"
+    [ -r "$HID_CFG/UDC" ] && udc=$(cat "$HID_CFG/UDC" 2>/dev/null || echo "(unbound)")
+    [ -n "$udc" ] || udc="(unbound)"
+    printf 'hid-udc: %s\n' "$udc"
+    printf 'keyboard: %s (%s)\n' "$KBD_DEV" "$([ -c "$KBD_DEV" ] && echo present || echo missing)"
+    printf 'mouse: %s (%s)\n' "$MSE_DEV" "$([ -c "$MSE_DEV" ] && echo present || echo missing)"
+    ;;
+  key)
+    usage="${2:-0}"
+    mod="${3:-0}"
+    [ -c "$KBD_DEV" ] || { echo "$KBD_DEV missing" >&2; exit 1; }
+    pkt="$(oct_byte "$mod")\\000$(oct_byte "$usage")\\000\\000\\000\\000\\000"
+    rel="\\000\\000\\000\\000\\000\\000\\000\\000"
+    write_timeout "$KBD_DEV" "$pkt"
+    usleep 30000 2>/dev/null || true
+    write_timeout "$KBD_DEV" "$rel"
+    echo "Sent key usage=$usage mod=$mod"
+    ;;
+  cad)
+    exec "$0" key 76 5
+    ;;
+  mouse)
+    x="${2:-0}"
+    y="${3:-0}"
+    btn="${4:-0}"
+    whl="${5:-0}"
+    [ -c "$MSE_DEV" ] || { echo "$MSE_DEV missing" >&2; exit 1; }
+    x_lo=$((x & 0xff))
+    x_hi=$(((x >> 8) & 0x7f))
+    y_lo=$((y & 0xff))
+    y_hi=$(((y >> 8) & 0x7f))
+    pkt="$(oct_byte "$btn")$(oct_byte "$x_lo")$(oct_byte "$x_hi")$(oct_byte "$y_lo")$(oct_byte "$y_hi")$(oct_byte "$whl")"
+    write_timeout "$MSE_DEV" "$pkt"
+    echo "Sent mouse x=$x y=$y btn=$btn wheel=$whl"
+    ;;
+  *)
+    echo "Usage: $0 {status|key <usage_dec> [mod_dec]|cad|mouse <0..32767> <0..32767> [btn] [wheel]}" >&2
+    exit 2
+    ;;
+esac

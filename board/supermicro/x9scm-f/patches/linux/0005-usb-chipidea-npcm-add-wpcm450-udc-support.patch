@@ -1,0 +1,87 @@
+From 2da2f6136eb1ae8e13e084de089ffa4308fefb55 Mon Sep 17 00:00:00 2001
+From: new-bmc <x9scm-f@local>
+Date: Tue, 15 Dec 2026 14:18:03 +0000
+Subject: [PATCH] usb: chipidea: npcm: add Nuvoton WPCM450 UDC support
+
+---
+ drivers/usb/chipidea/ci_hdrc_npcm.c | 29 +++++++++++++++++++++++++++++
+ 1 file changed, 29 insertions(+)
+
+diff --git a/drivers/usb/chipidea/ci_hdrc_npcm.c b/drivers/usb/chipidea/ci_hdrc_npcm.c
+index e4a191e..3d2ac9b 100644
+--- a/drivers/usb/chipidea/ci_hdrc_npcm.c
++++ b/drivers/usb/chipidea/ci_hdrc_npcm.c
+@@ -8,7 +8,10 @@
+ #include <linux/clk.h>
+ #include <linux/io.h>
+ #include <linux/reset-controller.h>
++#include <linux/mfd/syscon.h>
+ #include <linux/of.h>
++#include <linux/regmap.h>
++#include <linux/reset.h>
+ 
+ #include "ci.h"
+ 
+@@ -41,12 +44,31 @@ static int npcm_udc_probe(struct platform_device *pdev)
+ 	struct npcm_udc_data *ci;
+ 	struct platform_device *plat_ci;
+ 	struct device *dev = &pdev->dev;
++	bool is_wpcm450 = of_device_is_compatible(dev->of_node,
++						  "nuvoton,wpcm450-udc");
++	struct reset_control *rst;
+ 
+ 	ci = devm_kzalloc(&pdev->dev, sizeof(*ci), GFP_KERNEL);
+ 	if (!ci)
+ 		return -ENOMEM;
+ 	platform_set_drvdata(pdev, ci);
+ 
++	rst = devm_reset_control_get_optional_exclusive(dev, NULL);
++	if (IS_ERR(rst))
++		return PTR_ERR(rst);
++	if (rst)
++		reset_control_deassert(rst);
++
++	if (is_wpcm450) {
++		struct regmap *gcr =
++			syscon_regmap_lookup_by_compatible("nuvoton,wpcm450-gcr");
++		if (!IS_ERR(gcr)) {
++			regmap_update_bits(gcr, 0x0c, BIT(23), BIT(23));
++			regmap_update_bits(gcr, 0x3c, BIT(13) | BIT(14),
++					   BIT(13) | BIT(14));
++		}
++	}
++
+ 	ci->core_clk = devm_clk_get_optional(dev, NULL);
+ 	if (IS_ERR(ci->core_clk))
+ 		return PTR_ERR(ci->core_clk);
+@@ -59,6 +81,8 @@ static int npcm_udc_probe(struct platform_device *pdev)
+ 	ci->pdata.capoffset = DEF_CAPOFFSET;
+ 	ci->pdata.flags	= CI_HDRC_REQUIRES_ALIGNED_DMA |
+ 		CI_HDRC_FORCE_VBUS_ACTIVE_ALWAYS;
++	if (is_wpcm450)
++		ci->pdata.flags |= CI_HDRC_OVERRIDE_PHY_CONTROL;
+ 	ci->pdata.phy_mode = USBPHY_INTERFACE_MODE_UTMI;
+ 	ci->pdata.notify_event = npcm_udc_notify_event;
+ 
+@@ -69,6 +93,10 @@ static int npcm_udc_probe(struct platform_device *pdev)
+ 		dev_err(dev, "failed to register HDRC NPCM device: %d\n", ret);
+ 		goto clk_err;
+ 	}
++	ci->ci = plat_ci;
++	if (is_wpcm450)
++		dev_info(dev, "WPCM450 UDC registered (flags=0x%lx)\n",
++			 ci->pdata.flags);
+ 
+ 	pm_runtime_no_callbacks(dev);
+ 	pm_runtime_enable(dev);
+@@ -92,6 +120,7 @@ static int npcm_udc_remove(struct platform_device *pdev)
+ }
+ 
+ static const struct of_device_id npcm_udc_dt_match[] = {
++	{ .compatible = "nuvoton,wpcm450-udc", },
+ 	{ .compatible = "nuvoton,npcm750-udc", },
+ 	{ .compatible = "nuvoton,npcm845-udc", },
+ 	{ }
+-- 
+2.53.0
+

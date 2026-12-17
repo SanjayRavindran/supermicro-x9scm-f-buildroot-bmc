@@ -1,0 +1,54 @@
+From: buildroot-bmc <new-bmc@local>
+Subject: [PATCH] hwmon: (nct6775) enable NCT6776F Bank 7 PECI Agent 0 and read 0x720/0x721
+
+--- a/drivers/hwmon/nct6775-core.c	2026-12-16 19:39:16.456273354 +0000
++++ b/drivers/hwmon/nct6775-core.c	2026-12-16 19:39:16.471867495 +0000
+@@ -1653,6 +1653,25 @@
+ 					err = nct6775_read_temp(data, data->reg_temp[j][i], &reg);
+ 					if (err)
+ 						goto out;
++					if (j == 0 && data->kind == nct6776 &&
++					    data->reg_temp[0][i] == 0x62b &&
++					    data->temp_src[i] == 12 && reg == 0) {
++						u16 pen = 0, tbase0 = 0, alive = 0, tint = 0, tfrac = 0;
++
++						if (!data->read_only &&
++						    nct6775_read_value(data, 0x701, &pen) == 0 && !(pen & 0x80)) {
++							if (nct6775_read_value(data, 0x709, &tbase0) == 0 && tbase0 == 0)
++								nct6775_write_value(data, 0x709, 0x69);
++							nct6775_write_value(data, 0x703, 0x10);
++							nct6775_write_value(data, 0x701, 0x95);
++						}
++						if (nct6775_read_value(data, 0x71f, &alive) == 0 &&
++						    (alive & 0x01) &&
++						    nct6775_read_value(data, 0x720, &tint) == 0 &&
++						    nct6775_read_value(data, 0x721, &tfrac) == 0 &&
++						    tint > 0 && tint < 125)
++							reg = (tint << 8) | ((tfrac & 0x02) << 6);
++					}
+ 					data->temp[j][i] = reg;
+ 				}
+ 			}
+@@ -4141,6 +4160,22 @@
+ 	data->have_in = BIT(data->in_num) - 1;
+ 	data->have_temp = 0;
+ 
++	if (data->kind == nct6776 && !data->read_only) {
++		u16 peci_en = 0, tbase0 = 0, src4 = 0;
++
++		if (nct6775_read_value(data, 0x701, &peci_en) == 0 && !(peci_en & 0x80)) {
++			if (nct6775_read_value(data, 0x709, &tbase0) == 0 && tbase0 == 0)
++				nct6775_write_value(data, 0x709, 0x69);
++			nct6775_write_value(data, 0x703, 0x10);
++			nct6775_write_value(data, 0x701, 0x95);
++		}
++		if (nct6775_read_value(data, 0x624, &src4) == 0 &&
++		    ((src4 & 0x1f) == 0x01 || (src4 & 0x1f) == 0x00)) {
++			nct6775_write_value(data, 0x624, 0x0c);
++			nct6775_write_value(data, 0x628, 0x00);
++		}
++	}
++
+ 	/*
+ 	 * On some boards, not all available temperature sources are monitored,
+ 	 * even though some of the monitoring registers are unused.

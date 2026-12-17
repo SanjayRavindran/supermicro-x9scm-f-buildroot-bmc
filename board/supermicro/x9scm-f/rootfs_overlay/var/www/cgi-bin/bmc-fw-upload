@@ -1,0 +1,98 @@
+#!/bin/sh
+
+PATH="/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+export PATH
+
+MAX_BYTES=11010048
+MIN_BYTES=131072
+STAGE_BIN="/tmp/bmc_fw_upload.bin"
+
+qs_param() {
+  key="$1"
+  printf '%s' "${QUERY_STRING:-}" | tr '&' '\n' | awk -F= -v k="$key" '$1==k {print substr($0, length(k)+2); exit}'
+}
+
+json_err() {
+  status="$1"
+  msg="$2"
+  printf 'Status: %s\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n\r\n{"ok":false,"error":"%s"}\n' "$status" "$msg"
+  exit 0
+}
+
+if [ "${REQUEST_METHOD:-GET}" != "POST" ]; then
+  json_err "405 Method Not Allowed" "POST required"
+fi
+
+mode=$(qs_param mode)
+[ -n "$mode" ] || mode="stage"
+confirm=$(qs_param confirm)
+
+clen="${CONTENT_LENGTH:-0}"
+case "$clen" in
+  ''|*[!0-9]*) json_err "400 Bad Request" "Missing or invalid Content-Length" ;;
+esac
+if [ "$clen" -lt "$MIN_BYTES" ] || [ "$clen" -gt "$MAX_BYTES" ] || [ $((clen % 65536)) -ne 0 ]; then
+  json_err "400 Bad Request" "Firmware payload must be 128 KiB..10.5 MiB and 64 KiB aligned, got $clen bytes"
+fi
+
+rm -f "$STAGE_BIN"
+head -c "$clen" > "$STAGE_BIN"
+sz=$(wc -c < "$STAGE_BIN" 2>/dev/null || echo "0")
+if [ "$sz" -ne "$clen" ] 2>/dev/null; then
+  rm -f "$STAGE_BIN"
+  json_err "400 Bad Request" "Incomplete upload ($sz of $clen bytes)"
+fi
+
+atens_hex=$(dd if="$STAGE_BIN" bs=1 skip=$((sz - 77)) count=8 2>/dev/null | hexdump -v -e '1/1 "%02x"')
+if [ "$atens_hex" != "4154454e735f4657" ]; then
+  rm -f "$STAGE_BIN"
+  json_err "400 Bad Request" "Missing ATENs_FW bootloader signature at offset $((sz - 77)) (got 0x$atens_hex)"
+fi
+
+sig_hex=$(dd if="$STAGE_BIN" bs=1 skip=$((sz - 12)) count=4 2>/dev/null | hexdump -v -e '1/1 "%02x"')
+if [ "$sig_hex" != "9fffffa0" ]; then
+  rm -f "$STAGE_BIN"
+  json_err "400 Bad Request" "Invalid Winbond footer magic at offset $((sz - 12)) (got 0x$sig_hex, expected 9fffffa0)"
+fi
+
+sha=$(sha256sum "$STAGE_BIN" | awk '{print $1}')
+
+if [ "$mode" = "stage" ]; then
+  rm -f "$STAGE_BIN"
+  printf 'Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n'
+  printf '{"ok":true,"mode":"stage","size":%s,"tag_ok":true,"sha256":"%s","message":"Validated buildroot-bmc payload cleanly (not flashed)"}\n' \
+    "$sz" "$sha"
+  exit 0
+fi
+
+if [ "$mode" != "flash" ] || [ "$confirm" != "FLASH_BMC_FW" ]; then
+  rm -f "$STAGE_BIN"
+  json_err "400 Bad Request" "Refusing flash without mode=flash and confirm=FLASH_BMC_FW"
+fi
+
+if [ "$(bmc-power status 2>/dev/null || echo unknown)" = "on" ]; then
+  rm -f "$STAGE_BIN"
+  json_err "409 Conflict" "Refused: host power is ON. Power off host before flashing/rebooting BMC to avoid C204 PCH standby wedge."
+fi
+
+if [ -r /tmp/bmc_fw_flash.state ] && grep -q '"state":"running"' /tmp/bmc_fw_flash.state 2>/dev/null; then
+  rm -f "$STAGE_BIN"
+  json_err "409 Conflict" "Another BMC flash operation is already running."
+fi
+
+rm -f /tmp/bmc_fw_flash.log
+printf '{"ok":true,"state":"running","size":%s,"sha256":"%s","message":"Flashing mtd3 via flashcp (background)..."}' "$sz" "$sha" > /tmp/bmc_fw_flash.state
+
+(
+  exec >/tmp/bmc_fw_flash.log 2>&1 </dev/null
+  if bmc-fw-update flash-firmware "$STAGE_BIN" --force; then
+    printf '{"ok":true,"state":"done","size":%s,"sha256":"%s","message":"Flashed & verified mtd3 cleanly. Safe to reboot BMC."}\n' "$sz" "$sha" > /tmp/bmc_fw_flash.state
+  else
+    printf '{"ok":false,"state":"error","size":%s,"sha256":"%s","error":"bmc-fw-update failed (see log)"}\n' "$sz" "$sha" > /tmp/bmc_fw_flash.state
+  fi
+  rm -f "$STAGE_BIN"
+) </dev/null >/dev/null 2>&1 &
+
+printf 'Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n'
+printf '{"ok":true,"started":true,"mode":"flash","size":%s,"tag_ok":true,"sha256":"%s","message":"Started background mtd3 flash (poll action=fw_progress)"}\n' \
+  "$sz" "$sha"

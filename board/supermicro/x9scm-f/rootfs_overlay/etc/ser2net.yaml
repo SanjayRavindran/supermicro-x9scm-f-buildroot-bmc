@@ -1,0 +1,8 @@
+%YAML 1.1
+---
+connection: &sol
+  accepter: tcp,2200
+  connector: serialdev,/dev/ttyS1,115200n81,local
+  options:
+    kickolduser: true
+    max-connections: 4
