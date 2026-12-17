@@ -31,7 +31,7 @@ case "${1:-start}" in
   start)
     if [ -x /usr/local/bin/bmc-ipmid ]; then
       ensure_conf
-      printf 'Starting IPMI-over-LAN daemon (UDP :623)... '
+      printf 'Starting IPMI-over-LAN + KCS daemon (UDP :623)... '
       start-stop-daemon -S -b -m -p "${PID_FILE}" -x /usr/local/bin/bmc-ipmid
       echo "OK"
     fi

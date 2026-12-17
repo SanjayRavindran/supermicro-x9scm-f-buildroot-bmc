@@ -84,6 +84,16 @@ Outputs in `../build-buildroot-bmc/images/`:
 
 ---
 
+---
+
+## Serial Power-On Sequencing (BMC First → Host Second)
+
+Init ordering enforces strict **BMC-first → Host-second** serial startup:
+1. **`S16bios-mux`:** Selects host PCH ownership of the 8 MiB BIOS SPI flash (`bmc-bios-mux host`, `gpio4.0` HIGH) without powering on the host early.
+2. **`S39`..`S70`:** Brings up network failover, `ser2net`, SOL (`ttyS1`), `kcs`, USB HID/CDROM gadget, `bmc-kvmd`, `bmc-sold`, `bmc-fan`, and `httpd`.
+3. **`S80ipmid`:** Starts `bmc-ipmid` last among core daemons so `/dev/ipmi-kcs1` only opens and signals readiness (`Get Self Test` `0x55`) to Coreboot `wait_for_bmc` once the BMC stack is ready.
+4. **`S90power-init`:** Waits for `bmc-ipmid` PID and then powers on the host (`bmc-power on`) only after full BMC startup (when `bmc-power policy` is `always-on` or `restore`). Note: pressing `JF1 PWR_BTN#` switches ATX rails on immediately in hardware, while Coreboot `wait_for_bmc = 1` serializes host POST behind `S80ipmid`.
+
 ## Upstream Credits & License
 
 Licensed under **GNU General Public License v2.0 only (`GPL-2.0-only`)** — see `LICENSE`.

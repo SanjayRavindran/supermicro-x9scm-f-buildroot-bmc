@@ -6,11 +6,17 @@ export PATH
 
 case "${1:-start}" in
   start)
-    # Ensure host PCH owns the 8 MiB BIOS SPI flash by default (gpio4.0 HIGH)
-    bmc-bios-mux host >/dev/null 2>&1 || true
+    # Wait briefly for bmc-ipmid (S80ipmid) so KCS is ready before host powers on
+    i=0
+    while [ "$i" -lt 10 ]; do
+      [ -r /var/run/bmc-ipmid.pid ] && kill -0 "$(cat /var/run/bmc-ipmid.pid 2>/dev/null)" 2>/dev/null && break
+      usleep 200000 2>/dev/null || sleep 1
+      i=$((i + 1))
+    done
+
     cur=$(bmc-power status 2>/dev/null || echo "unknown")
     pol=$(bmc-power policy 2>/dev/null || echo "always-off")
-    printf "Checking host power state (%s, policy=%s)... " "$cur" "$pol"
+    printf "Checking host power state after BMC ready (%s, policy=%s)... " "$cur" "$pol"
 
     if [ "$cur" = "off" ]; then
       case "$pol" in

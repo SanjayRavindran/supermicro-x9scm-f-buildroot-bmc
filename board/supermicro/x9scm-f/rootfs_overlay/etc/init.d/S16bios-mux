@@ -1,0 +1,14 @@
+#!/bin/sh
+set -e
+
+PATH="/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+export PATH
+
+case "${1:-start}" in
+  start)
+    # Ensure host PCH owns the 8 MiB BIOS SPI flash by default (gpio4.0 HIGH)
+    bmc-bios-mux host >/dev/null 2>&1 || true
+    ;;
+  stop|restart)
+    ;;
+esac
